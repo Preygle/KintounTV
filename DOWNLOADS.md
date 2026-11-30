@@ -1,25 +1,25 @@
 # Download stats
 
 Download counts for every [KintounTV release](https://github.com/Preygle/KintounTV/releases), recorded every 6 hours
-by the [Download stats workflow](https://github.com/Preygle/KintounTV/actions/workflows/download-stats.yml). As of 2026-11-29.
+by the [Download stats workflow](https://github.com/Preygle/KintounTV/actions/workflows/download-stats.yml). As of 2026-11-30.
 
 ## Totals
 
 | Platform | Downloads |
 | --- | ---: |
 | Windows | 7 |
-| Android | 31 |
-| **All** | **38** |
+| Android | 36 |
+| **All** | **43** |
 
 ## By release
 
 | Release | Published | Windows | Android | Total |
 | --- | --- | ---: | ---: | ---: |
-| [v1.5.4](https://github.com/Preygle/KintounTV/releases/tag/v1.5.4) | 2026-10-27 | 1 | 5 | 6 |
-| [v1.5.3](https://github.com/Preygle/KintounTV/releases/tag/v1.5.3) | 2026-10-27 | 0 | 0 | 0 |
-| [v1.5.2](https://github.com/Preygle/KintounTV/releases/tag/v1.5.2) | 2026-10-25 | 1 | 6 | 7 |
-| [v1.5.0](https://github.com/Preygle/KintounTV/releases/tag/v1.5.0) | 2026-10-25 | 1 | 0 | 1 |
-| [v1.4.7](https://github.com/Preygle/KintounTV/releases/tag/v1.4.7) | 2026-10-25 | 0 | 0 | 0 |
+| [v1.5.4](https://github.com/Preygle/KintounTV/releases/tag/v1.5.4) | 2026-10-27 | 1 | 6 | 7 |
+| [v1.5.3](https://github.com/Preygle/KintounTV/releases/tag/v1.5.3) | 2026-10-27 | 0 | 1 | 1 |
+| [v1.5.2](https://github.com/Preygle/KintounTV/releases/tag/v1.5.2) | 2026-10-25 | 1 | 7 | 8 |
+| [v1.5.0](https://github.com/Preygle/KintounTV/releases/tag/v1.5.0) | 2026-10-25 | 1 | 1 | 2 |
+| [v1.4.7](https://github.com/Preygle/KintounTV/releases/tag/v1.4.7) | 2026-10-25 | 0 | 1 | 1 |
 | [v1.4.6](https://github.com/Preygle/KintounTV/releases/tag/v1.4.6) | 2026-10-22 | 1 | 3 | 4 |
 | [v1.4.5](https://github.com/Preygle/KintounTV/releases/tag/v1.4.5) | 2026-10-22 | 0 | 1 | 1 |
 | [v1.4.4](https://github.com/Preygle/KintounTV/releases/tag/v1.4.4) | 2026-10-21 | 1 | 4 | 5 |
@@ -38,6 +38,7 @@ by the [Download stats workflow](https://github.com/Preygle/KintounTV/actions/wo
 
 | Date | Windows | Android | Total |
 | --- | ---: | ---: | ---: |
+| 2026-11-30 | 7 | 36 | 43 |
 | 2026-11-29 | 7 | 31 | 38 |
 | 2026-11-28 | 7 | 31 | 38 |
 | 2026-11-27 | 7 | 31 | 38 |
@@ -67,6 +68,5 @@ by the [Download stats workflow](https://github.com/Preygle/KintounTV/actions/wo
 | 2026-11-03 | 7 | 29 | 36 |
 | 2026-11-02 | 7 | 28 | 35 |
 | 2026-11-01 | 7 | 28 | 35 |
-| 2026-10-31 | 7 | 28 | 35 |
 
 Full daily history: [history.csv](history.csv).
