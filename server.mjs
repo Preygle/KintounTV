@@ -1,9 +1,9 @@
-// Production server: serves the built SPA from dist/ and proxies /api/* to the Anivexa API (upstream.mjs).
+// Production server: legacy catalog operations use the AniLab API; /playback-api/* uses Anivexa.
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { UPSTREAM_BASE, UPSTREAM_HEADERS } from "./upstream.mjs";
+import { CATALOG_API_BASE, CATALOG_ENDPOINTS, CATALOG_HEADERS, PLAYBACK_API_BASE, PLAYBACK_HEADERS, listAsPost } from "./upstream.mjs";
 import { handleStream } from "./stream.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "dist");
@@ -20,16 +20,54 @@ const MIME = {
   ".webmanifest": "application/manifest+json",
 };
 
-async function proxy(req, res, url) {
-  // /api/foo -> UPSTREAM_BASE/foo
-  const upstreamPath = url.pathname.replace(/^\/api\/?/, "") + url.search;
+async function proxyCatalog(req, res, url) {
+  const endpoint = url.pathname.slice("/api/".length);
+  if (!CATALOG_ENDPOINTS.has(endpoint) || !["GET", "POST"].includes(req.method)) {
+    res.writeHead(404, { "Content-Type": "application/json" }).end('{"error":"not found"}');
+    return;
+  }
+
+  let method = req.method;
+  let search = url.search;
+  let body;
+  if (endpoint === "list" && method === "GET") {
+    ({ search, body } = listAsPost(url.searchParams));
+    method = "POST";
+  } else if (method === "POST") {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    body = Buffer.concat(chunks);
+    if (body.length > 64 * 1024) {
+      res.writeHead(413).end();
+      return;
+    }
+  }
+
   try {
-    const headers = { ...UPSTREAM_HEADERS };
-    if (req.headers.accept) headers.Accept = req.headers.accept;
-    const upstream = await fetch(UPSTREAM_BASE + upstreamPath, { method: "GET", headers });
-    const cacheControl = upstreamPath.startsWith("watch/") || upstreamPath.startsWith("stream/")
-      ? "no-store"
-      : "public, max-age=60";
+    const upstream = await fetch(CATALOG_API_BASE + endpoint + search, {
+      method,
+      headers: CATALOG_HEADERS,
+      body,
+    });
+    res.writeHead(upstream.status, {
+      "Content-Type": upstream.headers.get("content-type") ?? "application/json",
+      "Cache-Control": method === "GET" ? "public, max-age=60" : "no-store",
+    });
+    res.end(Buffer.from(await upstream.arrayBuffer()));
+  } catch (err) {
+    res.writeHead(502, { "Content-Type": "application/json" }).end(JSON.stringify({ error: String(err) }));
+  }
+}
+
+async function proxyPlayback(req, res, url) {
+  const upstreamPath = url.pathname.slice("/playback-api/".length);
+  if (!["episodes", "watch", "stream"].some((route) => upstreamPath === route || upstreamPath.startsWith(`${route}/`)) || req.method !== "GET") {
+    res.writeHead(404, { "Content-Type": "application/json" }).end('{"error":"not found"}');
+    return;
+  }
+  try {
+    const upstream = await fetch(PLAYBACK_API_BASE + upstreamPath + url.search, { headers: PLAYBACK_HEADERS });
+    const cacheControl = upstreamPath.startsWith("watch/") || upstreamPath.startsWith("stream/") ? "no-store" : "public, max-age=60";
     res.writeHead(upstream.status, {
       "Content-Type": upstream.headers.get("content-type") ?? "application/json",
       "Cache-Control": cacheControl,
@@ -57,7 +95,8 @@ function serveStatic(res, url) {
 http
   .createServer(async (req, res) => {
     const url = new URL(req.url, "http://localhost");
-    if (url.pathname.startsWith("/api/")) proxy(req, res, url);
+    if (url.pathname.startsWith("/api/")) await proxyCatalog(req, res, url);
+    else if (url.pathname.startsWith("/playback-api/")) await proxyPlayback(req, res, url);
     else if (!(await handleStream(req, res))) serveStatic(res, url);
   })
   .listen(port, () => console.log(`KintounTV on http://localhost:${port}`));

@@ -5,6 +5,15 @@ All notable changes to KintounTV. Versions follow [Semantic Versioning](https://
 
 ## Unreleased
 
+- **Catalog browsing restored:** home, search, details and the original image-led genre guide use
+  the legacy AniLab API again. Anivexa is reserved for episode and stream lookup. AniList-only
+  titles remain searchable when the legacy search has no match.
+- **Graceful streaming gaps:** legacy titles stay browsable when Anivexa has no match. Episode
+  numbers are shown from available catalog metadata and the player reports when the streaming API
+  has no safe mapping or source. Downloads carry the resolved playback ID too.
+- **Faster first play:** Auto starts with the lowest HLS rendition and can raise quality after
+  measuring bandwidth. Dead manifests and level playlists fail over sooner; fragment retries remain
+  available for slow connections.
 - **Playback uses tested HLS sources:** the Windows/web player offers AniZone, AniHQ and Ani.pm for
   subtitles, and Ani.pm, AniKoto and KickAssAnime for dubs. Other provider routes remain available
   in the API but are no longer offered by this player.

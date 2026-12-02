@@ -1,7 +1,7 @@
 // Choose episodes to download: one, several, or the whole season, in SUB or DUB and a quality cap.
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import type { Episode } from "./api";
+import { watchApi, type Episode } from "./api";
 import { CheckIcon, CloseIcon, DownloadIcon } from "./icons";
 import { addDownloads, QUALITIES, useDownloads } from "./downloads";
 import { usePlayerPrefs } from "./progress";
@@ -86,7 +86,8 @@ export default function DownloadDialog({ postId, title, poster, episodes, initia
       // only a convenience
     }
     try {
-      await addDownloads({ postId, title, poster, lang, quality, episodes: chosen });
+      const streamId = await watchApi.playbackId(postId);
+      await addDownloads({ postId, streamId, title, poster, lang, quality, episodes: chosen });
       setAdded(chosen.length);
       setSelected(new Set());
     } catch (e) {

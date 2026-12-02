@@ -47,10 +47,10 @@ func TestWatchResponsesAreNotCached(t *testing.T) {
 	upstreamBase = upstream.URL + "/"
 	defer func() { upstreamBase = previous }()
 	cache := newAPICache()
-	path := "/api/watch/anipm/16498/dub/anipm-1"
+	path := "/playback-api/watch/anipm/16498/dub/anipm-1"
 	for i := 0; i < 2; i++ {
 		recorder := httptest.NewRecorder()
-		proxyAPI(recorder, httptest.NewRequest(http.MethodGet, path, nil), cache)
+		proxyPlaybackAPI(recorder, httptest.NewRequest(http.MethodGet, path, nil), cache)
 		if recorder.Code != http.StatusOK || recorder.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("watch response %d: status %d cache-control %q", i, recorder.Code, recorder.Header().Get("Cache-Control"))
 		}
@@ -58,7 +58,7 @@ func TestWatchResponsesAreNotCached(t *testing.T) {
 	if calls != 2 {
 		t.Fatalf("watch endpoint was served %d times upstream, want 2", calls)
 	}
-	if _, ok := cache.get(upstream.URL + strings.TrimPrefix(path, "/api")); ok {
+	if _, ok := cache.get("GET " + upstream.URL + strings.TrimPrefix(path, "/playback-api")); ok {
 		t.Fatal("watch response was added to the desktop API cache")
 	}
 }

@@ -15,6 +15,7 @@ export default function Search() {
   const { metas, pending } = useMetas(
     paged.items.map((p) => p.id),
     !!query,
+    paged.items,
   );
   const years = [...new Set([...metas.values()].map((m) => m.year).filter((y): y is number => !!y))].sort((a, b) => b - a);
   const filtering = genre !== "All" || year !== 0;

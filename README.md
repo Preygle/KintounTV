@@ -122,13 +122,21 @@ Firebase, and each account can only read its own data.
 
 ## Playback backend
 
-The catalog is loaded directly from AniList. Episode lists and stream links come from the
-self-hosted Anivexa API in [`anivexa-api/`](anivexa-api/README.md); KintounTV does not provide a
-hosted playback backend. Start the API locally with `cd anivexa-api`, `npm install`, then `npm start`.
+Browsing, search, title details and the image-led genre guide use the original AniLab catalog API.
+Anivexa is used only for episode lists and stream links. KintounTV does not provide a hosted
+playback backend. Start the API locally with `cd anivexa-api`, `npm install`, then `npm start`.
 Run the app from a second terminal at the repository root. Windows and the web server default to
 `http://localhost:4000/`; set `ANIVEXA_API_BASE` in the process environment before starting
-KintounTV if your API runs elsewhere. Android currently has its API base in `LocalServer.java`, so
-change it to a URL reachable from the phone and rebuild the APK.
+KintounTV if your API runs elsewhere. To point catalog traffic at another compatible AniLab API,
+set `ANILAB_API_BASE` (default `https://anilab2.amdapi.click/api/`). Android's two API bases are
+constants in `LocalServer.java`; set the playback base to an address reachable from the phone and
+rebuild the APK.
+
+Legacy catalog IDs are matched to AniList IDs only when playback is requested, then cached on the
+device. A missing or ambiguous match does not prevent the catalog title from opening. If episode
+metadata is available, the app can still show the episode numbers and reports clearly when Anivexa
+has no sources for them. Titles found by AniList search but absent from the legacy catalog are
+searchable; regular genre browsing stays on the legacy API to avoid extra catalog requests.
 
 The Windows and web player offer three HLS-capable providers per audio track: AniZone, AniHQ and
 Ani.pm for subtitles; Ani.pm, AniKoto and KickAssAnime for dubs. Availability varies by title and

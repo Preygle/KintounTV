@@ -63,6 +63,7 @@ func (ir idleReader) Read(p []byte) (int, error) {
 type download struct {
 	ID        string  `json:"id"`
 	PostID    string  `json:"postId"`
+	StreamID  string  `json:"streamId,omitempty"`
 	Title     string  `json:"title"`
 	Poster    string  `json:"poster"`
 	EpisodeID string  `json:"episodeId"`
@@ -193,7 +194,9 @@ type addEpisode struct {
 	Name   string `json:"name"`
 }
 
-func (d *downloader) add(postID, title, poster, lang string, quality int, eps []addEpisode) {
+var downloadPostIDPattern = regexp.MustCompile(`^(?:[A-Za-z0-9_.-]{1,128}|al:[0-9]{1,12})$`)
+
+func (d *downloader) add(postID, streamID, title, poster, lang string, quality int, eps []addEpisode) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, ep := range eps {
@@ -208,7 +211,7 @@ func (d *downloader) add(postID, title, poster, lang string, quality int, eps []
 			continue
 		}
 		d.jobs[id] = &download{
-			ID: id, PostID: postID, Title: title, Poster: poster, EpisodeID: ep.ID, Number: ep.Number, Name: ep.Name,
+			ID: id, PostID: postID, StreamID: streamID, Title: title, Poster: poster, EpisodeID: ep.ID, Number: ep.Number, Name: ep.Name,
 			Lang: lang, Quality: quality, Status: "queued", Added: time.Now().UnixMilli(),
 		}
 		d.order = append(d.order, id)
@@ -407,7 +410,11 @@ func (d *downloader) run(ctx context.Context, j *download) error {
 // resolve finds a server in the wanted language, its rendition closest to (not above) the wanted
 // quality — or exactly `height` when renewing a link — and that rendition's segments.
 func (d *downloader) resolve(ctx context.Context, j *download, height int) ([]segment, int, error) {
-	data, err := d.streams.listServers(ctx, j.PostID, j.EpisodeID)
+	streamID := j.StreamID
+	if streamID == "" {
+		streamID = j.PostID // older saved jobs retain their pre-split identity
+	}
+	data, err := d.streams.listServers(ctx, streamID, j.EpisodeID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -425,7 +432,7 @@ func (d *downloader) resolve(ctx context.Context, j *download, height int) ([]se
 			continue
 		}
 		tried[s.ID] = true
-		link, referer, playlistKey, err := d.streams.link(ctx, j.PostID, s.ID)
+		link, referer, playlistKey, err := d.streams.link(ctx, streamID, s.ID)
 		if err != nil {
 			lastErr = err
 			continue
@@ -630,16 +637,20 @@ func (d *downloader) serve(rw http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/downloads/add":
 		var eps []addEpisode
 		post := q.Get("post")
+		stream := q.Get("stream")
+		if stream == "" {
+			stream = post
+		}
 		lang := q.Get("lang")
 		quality, _ := strconv.Atoi(q.Get("quality"))
-		if !idPattern.MatchString(post) || (lang != "sub" && lang != "dub") || json.Unmarshal([]byte(q.Get("eps")), &eps) != nil {
+		if !downloadPostIDPattern.MatchString(post) || !idPattern.MatchString(stream) || (lang != "sub" && lang != "dub") || json.Unmarshal([]byte(q.Get("eps")), &eps) != nil {
 			writeJSONError(rw, badRequest("download"))
 			return
 		}
 		if quality <= 0 {
 			quality = 720
 		}
-		d.add(post, q.Get("title"), q.Get("poster"), lang, quality, eps)
+		d.add(post, stream, q.Get("title"), q.Get("poster"), lang, quality, eps)
 		list()
 	case r.URL.Path == "/downloads/action":
 		action := q.Get("do")

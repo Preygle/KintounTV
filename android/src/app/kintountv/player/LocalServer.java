@@ -2,6 +2,7 @@ package app.kintountv.player;
 
 import android.content.res.AssetManager;
 import android.net.Uri;
+import android.util.Base64;
 import android.webkit.WebResourceResponse;
 
 import org.json.JSONArray;
@@ -21,31 +22,28 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Serves the in-app origin: bundled site files, the Anivexa playback proxy (/api — episode lists
- * and watch links only; catalog comes from AniList's GraphQL API client-side, see src/api.ts),
- * the HLS relay (/hls) and downloads (/downloads, see {@link Downloads}). Android counterpart of
- * the desktop exe's Go server (desktop/api.go, desktop/stream.go, desktop/downloads.go) — keep
- * the behaviour, and the curated provider list, in sync with both.
+ * Serves the in-app origin: bundled site files, the legacy catalog proxy (/api), the Anivexa
+ * playback proxy (/playback-api), the HLS relay (/hls) and downloads (/downloads, see
+ * {@link Downloads}). Android counterpart of the desktop exe's Go server.
  */
 final class LocalServer implements Downloads.Resolver {
-    // There is no hosted public Anivexa instance (self-hosted only, see .env.example) — point
-    // this at your own deployment before shipping; defaults to the same address the desktop app
-    // and dev server fall back to.
+    private static final String CATALOG_API_BASE = "https://anilab2.amdapi.click/api/";
+    // There is no hosted public Anivexa instance; this address must be reachable from the phone.
     private static final String ANIVEXA_API_BASE = "http://localhost:4000/";
     static final String BROWSER_UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36";
     static final Pattern ID = Pattern.compile("^[A-Za-z0-9_./-]{1,128}$");
     private static final Pattern URI_ATTR = Pattern.compile("URI=\"([^\"]+)\"");
+    private static final byte[] FLIX_IMAGE_XOR_KEY = new byte[]{(byte) 157, 42, (byte) 241, 71, (byte) 179, (byte) 142, 92, 112, (byte) 166, 25, (byte) 228, 59, (byte) 216, 98, 15, (byte) 197};
     private static final long API_TTL = 3 * 60_000;
 
     // Same curated providers as src/api.ts's watchApi (PROVIDER_LABELS) — keep both in sync.
     private static final Map<String, String> PROVIDER_LABELS = new LinkedHashMap<>();
     static {
-        PROVIDER_LABELS.put("reanime", "ReAnime");
-        PROVIDER_LABELS.put("aniwaves", "AniWaves");
-        PROVIDER_LABELS.put("kaa", "KickAssAnime");
+        PROVIDER_LABELS.put("anizone", "AniZone");
+        PROVIDER_LABELS.put("anihq", "AniHQ");
         PROVIDER_LABELS.put("anipm", "Ani.pm");
         PROVIDER_LABELS.put("anikoto", "AniKoto");
-        PROVIDER_LABELS.put("animegg", "AnimeGG");
+        PROVIDER_LABELS.put("kaa", "KickAssAnime");
     }
 
     private final AssetManager assets;
@@ -68,8 +66,9 @@ final class LocalServer implements Downloads.Resolver {
     WebResourceResponse handle(String method, Uri url, Map<String, String> headers) {
         String path = url.getPath() == null ? "/" : url.getPath();
         try {
-            if (path.startsWith("/api/")) return api(method, path.substring(5), url);
-            if (path.equals("/hls")) return hls(url.getQueryParameter("u"), url.getQueryParameter("ref"), headers);
+            if (path.startsWith("/api/")) return api(method, path.substring(5), url, false);
+            if (path.startsWith("/playback-api/")) return api(method, path.substring("/playback-api/".length()), url, true);
+            if (path.equals("/hls")) return hls(url.getQueryParameter("u"), url.getQueryParameter("ref"), url.getQueryParameter("pk"), headers);
             if (path.startsWith("/downloads/")) return downloads.handle(path, url, headers);
             if (path.equals("/skips/introdb")) return introDB(url);
             if (path.startsWith("/update/")) return updater.handle(path, url);
@@ -107,24 +106,56 @@ final class LocalServer implements Downloads.Resolver {
         return "application/octet-stream";
     }
 
-    // ---- Anivexa proxy (episode lists and watch links; see src/api.ts) --------------------------
-    private WebResourceResponse api(String method, String endpoint, Uri url) throws Exception {
-        if (!"GET".equals(method)) throw new HttpError(405, "method not allowed");
+    // ---- Catalog and playback proxies -----------------------------------------------------------
+    private WebResourceResponse api(String method, String endpoint, Uri url, boolean playback) throws Exception {
+        if (playback) {
+            if (!"GET".equals(method) || !(endpoint.startsWith("episodes/") || endpoint.startsWith("watch/") || endpoint.startsWith("stream/"))) {
+                throw new HttpError(404, "not found");
+            }
+        } else if (!(endpoint.equals("home") || endpoint.equals("config") || endpoint.equals("categories") || endpoint.equals("category")
+                || endpoint.equals("latest") || endpoint.equals("post") || endpoint.equals("search") || endpoint.equals("list"))) {
+            throw new HttpError(404, "not found");
+        }
+
         String query = url.getEncodedQuery();
-        String target = ANIVEXA_API_BASE + endpoint + (query == null ? "" : "?" + query);
+        String target = (playback ? ANIVEXA_API_BASE : CATALOG_API_BASE) + endpoint + (query == null ? "" : "?" + query);
+        String upstreamMethod = method;
+        byte[] body = null;
+        if (!playback && endpoint.equals("list") && "GET".equals(method)) {
+            JSONArray ids = new JSONArray();
+            String raw = url.getQueryParameter("ids");
+            if (raw != null) for (String id : raw.split(",")) {
+                try {
+                    int value = Integer.parseInt(id.trim());
+                    if (value > 0) ids.put(value);
+                } catch (NumberFormatException ignored) {}
+            }
+            String page = url.getQueryParameter("page");
+            target = CATALOG_API_BASE + "list?page=" + Uri.encode(page == null ? "1" : page);
+            body = new JSONObject().put("ids", ids).toString().getBytes(StandardCharsets.UTF_8);
+            upstreamMethod = "POST";
+        }
+        boolean signedLookup = playback && (endpoint.startsWith("watch/") || endpoint.startsWith("stream/"));
         Cached c;
         synchronized (cache) {
             c = cache.get(target);
         }
-        if (c != null && System.currentTimeMillis() - c.at < API_TTL) return bytes(200, c.type, c.body);
+        if ("GET".equals(upstreamMethod) && !signedLookup && c != null && System.currentTimeMillis() - c.at < API_TTL) return bytes(200, c.type, c.body);
         Map<String, String> h = new HashMap<>();
         h.put("Accept", "application/json");
-        HttpURLConnection conn = Net.open("GET", target, h, null);
+        if (!playback) {
+            h.put("Content-Type", "application/json");
+            h.put("os-version", String.valueOf(android.os.Build.VERSION.SDK_INT));
+            h.put("app-id", "com.xo.anilab");
+            h.put("app-version", "105");
+            h.put("os-id", "");
+        }
+        HttpURLConnection conn = Net.open(upstreamMethod, target, h, body);
         try {
             byte[] data = Net.readAll(conn);
             int status = conn.getResponseCode();
             String type = conn.getContentType() == null ? "application/json" : conn.getContentType();
-            if (status == 200) {
+            if (status == 200 && "GET".equals(upstreamMethod) && !signedLookup) {
                 synchronized (cache) {
                     cache.put(target, new Cached(data, type));
                 }
@@ -236,13 +267,14 @@ final class LocalServer implements Downloads.Resolver {
     }
 
     // ---- HLS relay ------------------------------------------------------------------------------
-    private static String relayPath(String target, String referer) {
+    private static String relayPath(String target, String referer, String playlistKey) {
         String q = "u=" + Uri.encode(target);
         if (referer != null && !referer.isEmpty()) q += "&ref=" + Uri.encode(referer);
+        if (playlistKey != null && !playlistKey.isEmpty()) q += "&pk=" + Uri.encode(playlistKey);
         return "/hls?" + q;
     }
 
-    private WebResourceResponse hls(String target, String referer, Map<String, String> requestHeaders) throws Exception {
+    private WebResourceResponse hls(String target, String referer, String playlistKey, Map<String, String> requestHeaders) throws Exception {
         if (target == null || !target.startsWith("https://")) throw new HttpError(400, "bad url");
         // Anivexa reports each stream's real required Referer (e.g. the embed site, not the CDN
         // host itself); fall back to the target's own origin when none was given.
@@ -258,6 +290,13 @@ final class LocalServer implements Downloads.Resolver {
         boolean playlist = lowerPath.endsWith(".m3u8") || type.contains("mpegurl");
         int status = c.getResponseCode();
         if (!playlist) {
+            boolean imageWrapped = type.startsWith("image/webp") || type.startsWith("image/png") || lowerPath.endsWith(".webp") || lowerPath.endsWith(".png");
+            if (imageWrapped) {
+                byte[] body = Net.readAll(c);
+                byte[] media = unwrapFlixImageSegment(body);
+                c.disconnect();
+                return bytes(200, "video/mp2t", media);
+            }
             // Segments arrive disguised but are plain MPEG-TS; handed to the WebView and read
             // lazily, so playback starts immediately.
             Map<String, String> out = new HashMap<>();
@@ -271,7 +310,8 @@ final class LocalServer implements Downloads.Resolver {
             if (status != 200) throw new HttpError(502, "playlist unavailable");
             URL base = new URL(target);
             StringBuilder sb = new StringBuilder();
-            for (String line : Net.readString(c).split("\n", -1)) {
+            String manifest = decodePlaylist(Net.readString(c), playlistKey);
+            for (String line : manifest.split("\n", -1)) {
                 String l = line.endsWith("\r") ? line.substring(0, line.length() - 1) : line;
                 if (l.isEmpty()) {
                     sb.append('\n');
@@ -281,12 +321,12 @@ final class LocalServer implements Downloads.Resolver {
                     Matcher m = URI_ATTR.matcher(l);
                     StringBuffer rewritten = new StringBuffer();
                     while (m.find()) {
-                        m.appendReplacement(rewritten, Matcher.quoteReplacement("URI=\"" + relayPath(new URL(base, m.group(1)).toString(), effectiveReferer) + "\""));
+                        m.appendReplacement(rewritten, Matcher.quoteReplacement("URI=\"" + relayPath(new URL(base, m.group(1)).toString(), effectiveReferer, playlistKey) + "\""));
                     }
                     m.appendTail(rewritten);
                     sb.append(rewritten).append('\n');
                 } else {
-                    sb.append(relayPath(new URL(base, l.trim()).toString(), effectiveReferer)).append('\n');
+                    sb.append(relayPath(new URL(base, l.trim()).toString(), effectiveReferer, playlistKey)).append('\n');
                 }
             }
             Map<String, String> out = new HashMap<>();
@@ -295,6 +335,32 @@ final class LocalServer implements Downloads.Resolver {
         } finally {
             c.disconnect();
         }
+    }
+
+    private static String decodePlaylist(String body, String playlistKey) throws Exception {
+        String trimmed = body.trim();
+        if (playlistKey == null || playlistKey.isEmpty() || trimmed.startsWith("#EXTM3U")) return body;
+        byte[] key = Base64.decode(playlistKey, Base64.DEFAULT);
+        byte[] payload = Base64.decode(trimmed, Base64.DEFAULT);
+        if (key.length == 0 || payload.length == 0) throw new IOException("invalid encoded playlist");
+        for (int i = 0; i < payload.length; i++) payload[i] ^= key[i % key.length];
+        String decoded = new String(payload, StandardCharsets.UTF_8).trim();
+        if (!decoded.startsWith("#EXTM3U")) throw new IOException("playlist key did not decode an HLS manifest");
+        return decoded;
+    }
+
+    private static byte[] unwrapFlixImageSegment(byte[] body) {
+        int offset = 0;
+        if (body.length > 12 && body[0] == 'R' && body[1] == 'I' && body[2] == 'F' && body[3] == 'F'
+                && body[8] == 'W' && body[9] == 'E' && body[10] == 'B' && body[11] == 'P') offset = 12;
+        else if (body.length > 8 && body[0] == (byte) 0x89 && body[1] == 'P' && body[2] == 'N' && body[3] == 'G'
+                && body[4] == 0x0d && body[5] == 0x0a && body[6] == 0x1a && body[7] == 0x0a) offset = 8;
+        if (offset == 0) return body;
+        byte[] media = java.util.Arrays.copyOfRange(body, offset, body.length);
+        if (media.length > 0 && media[0] != 'G') {
+            for (int i = 0; i < media.length; i++) media[i] ^= FLIX_IMAGE_XOR_KEY[i % FLIX_IMAGE_XOR_KEY.length];
+        }
+        return media;
     }
 
     private static String originOf(String target) throws IOException {

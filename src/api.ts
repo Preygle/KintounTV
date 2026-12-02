@@ -1,13 +1,15 @@
-// Catalog (home, search, categories, post info) comes straight from AniList's public GraphQL
-// API (https://docs.anilist.co) — no backend proxy needed, AniList allows cross-origin requests.
-// Playback (episode lists and stream links) comes from a self-hosted Anivexa API instance
-// (https://github.com/walterwhite-69/Anivexa-API), reached through the /api proxy (vite dev
-// proxy or server.mjs / desktop/api.go), which forwards to ANIVEXA_API_BASE.
+// Browsing and title data use the original AniLab catalog API through /api. Playback lookups use
+// the self-hosted Anivexa API through the same local proxy. Legacy catalog IDs are resolved to an
+// AniList ID only when a title is opened for playback; AniList is also a search fallback on a
+// catalog miss, never the source for ordinary genre browsing.
 
 export interface Post {
   id: string;
   poster: string;
   age: string | null;
+  // Present for AniList-only search results so the card can use the search response without
+  // refetching a full detail record for every result.
+  meta?: Featured;
 }
 
 export interface Featured {
@@ -105,6 +107,7 @@ const ANILIST_URL = "https://graphql.anilist.co";
 interface AniTitle {
   romaji?: string | null;
   english?: string | null;
+  native?: string | null;
 }
 
 interface AniMedia {
@@ -128,7 +131,7 @@ interface AniMedia {
 
 const MEDIA_FIELDS = `
   id
-  title { romaji english }
+  title { romaji english native }
   coverImage { large }
   averageScore
   status
@@ -286,6 +289,36 @@ async function fetchPage(variables: Record<string, unknown>, extra = ""): Promis
   return data.Page.media;
 }
 
+const episodeCountCache = new Map<number, Promise<number | null>>();
+function fetchEpisodeCount(id: number): Promise<number | null> {
+  const hit = episodeCountCache.get(id);
+  if (hit) return hit;
+  const query = `query ($id: Int) { Media(id: $id, type: ANIME) { episodes format } }`;
+  const promise = anilistQuery<{ Media: { episodes?: number | null; format?: string | null } | null }>(query, { id })
+    .then(({ Media }) => Media?.episodes ?? (Media?.format === "MOVIE" ? 1 : null))
+    .catch(() => null);
+  episodeCountCache.set(id, promise);
+  return promise;
+}
+
+async function fallbackEpisodeCount(postId: string, aniId: string | null): Promise<number | null> {
+  const detail = await api.post(postId).catch(() => null);
+  const legacyCount = detail?.episodeCount;
+  if (legacyCount && legacyCount > 0 && legacyCount <= 2000) return legacyCount;
+  if (aniId && /^\d+$/.test(aniId)) {
+    const count = await fetchEpisodeCount(Number(aniId));
+    if (count && count > 0 && count <= 2000) return count;
+  }
+  return null;
+}
+
+function placeholderEpisodes(count: number): Episode[] {
+  return Array.from({ length: count }, (_, index) => {
+    const number = String(index + 1);
+    return { id: number, number, name: `Episode ${number}`, filler: false };
+  });
+}
+
 // ── Anivexa API (playback) ───────────────────────────────────────────────────
 
 interface AnivexaEpisode {
@@ -342,8 +375,10 @@ const episodesCache = new Map<string, { at: number; promise: Promise<AnivexaEpis
 function fetchEpisodesPayload(postId: string): Promise<AnivexaEpisodesResponse> {
   const hit = episodesCache.get(postId);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.promise;
-  const path = `/api/episodes/${PROVIDERS.join("/")}/${encodeURIComponent(postId)}`;
-  const promise = request<AnivexaEpisodesResponse>(path, { map: "false" });
+  const promise = resolvePlaybackAniListId(postId).then((anilistId) => {
+    const path = `/playback-api/episodes/${PROVIDERS.join("/")}/${encodeURIComponent(anilistId)}`;
+    return request<AnivexaEpisodesResponse>(path, { map: "false" });
+  });
   episodesCache.set(postId, { at: Date.now(), promise });
   promise.catch(() => episodesCache.delete(postId));
   return promise;
@@ -356,27 +391,45 @@ function providerEntries(payload: AnivexaEpisodesResponse): Array<[string, Anive
 }
 
 export const watchApi = {
+  playbackId: (postId: string): Promise<string> => resolvePlaybackAniListId(postId),
   episodes: async (postId: string): Promise<Episode[]> => {
-    const payload = await fetchEpisodesPayload(postId);
-    const byNumber = new Map<number, { filler: boolean; title?: string }>();
-    for (const [, provider] of providerEntries(payload)) {
-      for (const list of [provider.episodes?.sub, provider.episodes?.dub]) {
-        for (const ep of list ?? []) {
-          if (!byNumber.has(ep.number)) byNumber.set(ep.number, { filler: Boolean(ep.filler), title: ep.title });
+    let aniId: string | null = null;
+    try {
+      aniId = await resolvePlaybackAniListId(postId);
+      const payload = await fetchEpisodesPayload(postId);
+      const byNumber = new Map<number, { filler: boolean; title?: string }>();
+      for (const [, provider] of providerEntries(payload)) {
+        for (const list of [provider.episodes?.sub, provider.episodes?.dub]) {
+          for (const ep of list ?? []) {
+            if (!byNumber.has(ep.number)) byNumber.set(ep.number, { filler: Boolean(ep.filler), title: ep.title });
+          }
         }
       }
+      if (byNumber.size) {
+        return [...byNumber.entries()]
+          .sort((a, b) => a[0] - b[0])
+          .map(([number, info]) => ({
+            id: String(number),
+            name: info.title || `Episode ${number}`,
+            number: String(number),
+            filler: info.filler,
+          }));
+      }
+      const count = await fallbackEpisodeCount(postId, aniId);
+      if (count) return placeholderEpisodes(count);
+      throw new Error("The catalog entry loaded, but Anivexa has no episode list for this title yet.");
+    } catch (error) {
+      const count = await fallbackEpisodeCount(postId, aniId).catch(() => null);
+      if (count) return placeholderEpisodes(count);
+      if (error instanceof Error) throw error;
+      throw new Error("Could not load this title's episodes.");
     }
-    return [...byNumber.entries()]
-      .sort((a, b) => a[0] - b[0])
-      .map(([number, info]) => ({
-        id: String(number),
-        name: info.title || `Episode ${number}`,
-        number: String(number),
-        filler: info.filler,
-      }));
   },
   servers: async (postId: string, episodeId: string): Promise<Server[]> => {
     const payload = await fetchEpisodesPayload(postId);
+    if (!providerEntries(payload).length) {
+      throw new Error("This title is in the catalog, but Anivexa has no streaming sources for it yet.");
+    }
     const num = Number(episodeId);
     const servers: Server[] = [];
     const byProvider = new Map(providerEntries(payload));
@@ -388,11 +441,12 @@ export const watchApi = {
         if (ep?.id) servers.push({ id: ep.id, lang: audio, name: `${PROVIDER_LABELS[provider] ?? provider} (${audio === "sub" ? "Sub" : "Dub"})` });
       }
     }
+    if (!servers.length) throw new Error("Anivexa has no SUB or DUB source for this episode yet.");
     return servers;
   },
   // serverId is the Anivexa-provided relative watch path, e.g. "watch/reanime/21/sub/reanime-1".
   source: async (_postId: string, serverId: string): Promise<string> => {
-    const watch = await fetchJson<AnivexaWatchResponse>(`/api/${serverId}`, { cache: "no-store" });
+    const watch = await fetchJson<AnivexaWatchResponse>(`/playback-api/${serverId}`, { cache: "no-store" });
     // The player is HLS-only. Exclude MP4/embed responses; the relay handles ReAnime's
     // encrypted manifests and image-wrapped segments.
     const streams = (watch.streams ?? []).filter((s) => {
@@ -422,57 +476,217 @@ export const watchApi = {
   },
 };
 
-// ── Catalog ───────────────────────────────────────────────────────────────────
+// ── Legacy catalog API ────────────────────────────────────────────────────────
+
+interface LegacyPost { id: string | number; poster?: string | null; age?: string | null }
+interface LegacyFeatured {
+  id: string | number;
+  type?: string | null;
+  title: string;
+  poster?: string | null;
+  status?: string | null;
+  runtime?: string | null;
+  premiered?: string | null;
+  rating?: string | null;
+  age?: string | null;
+  score?: string | number | null;
+  genres?: string | null;
+  share?: string | null;
+  episodeCount?: number | null;
+}
+interface LegacyDetail extends LegacyFeatured {
+  overview?: string | null;
+  seasons?: Array<{ id: string | number; poster?: string | null; title: string }> | null;
+  related?: LegacyPost[] | null;
+  similar?: LegacyPost[] | null;
+  isDemo?: boolean;
+}
+interface LegacyPostsResponse { posts?: LegacyPost[] | null }
+
+function legacyPost(post: LegacyPost): Post {
+  return { id: String(post.id), poster: post.poster ?? "", age: post.age ?? null };
+}
+
+function legacyFeatured(post: LegacyFeatured): Featured {
+  const count = Number(post.episodeCount);
+  return {
+    id: String(post.id),
+    type: post.type ?? null,
+    title: post.title ?? "",
+    poster: post.poster ?? "",
+    status: post.status ?? null,
+    runtime: post.runtime ?? null,
+    premiered: post.premiered ?? null,
+    rating: post.rating ?? null,
+    age: post.age ?? null,
+    score: post.score ?? null,
+    genres: post.genres ?? null,
+    share: post.share ?? null,
+    episodeCount: Number.isFinite(count) && count > 0 ? count : null,
+  };
+}
+
+function legacyDetail(post: LegacyDetail): PostDetail {
+  return {
+    ...legacyFeatured(post),
+    overview: post.overview ?? null,
+    seasons: post.seasons?.map((s) => ({ id: String(s.id), poster: s.poster ?? "", title: s.title })) ?? null,
+    related: post.related?.map(legacyPost) ?? null,
+    similar: post.similar?.map(legacyPost) ?? null,
+    isDemo: Boolean(post.isDemo),
+  };
+}
+
+const ANI_POST_PREFIX = "al:";
+const LEGACY_ID_FLOOR = 1_000_000_000;
+const isAniListNumericId = (id: string) => /^\d+$/.test(id) && Number(id) > 0 && Number(id) < LEGACY_ID_FLOOR;
+const PLAYBACK_MAP_KEY = "kintoun.playback-id-map";
+const playbackIdMap = new Map<string, string>();
+const playbackIdPending = new Map<string, Promise<string>>();
+try {
+  const saved = JSON.parse(localStorage.getItem(PLAYBACK_MAP_KEY) ?? "{}") as Record<string, string>;
+  for (const [oldId, aniId] of Object.entries(saved)) if (/^\d+$/.test(aniId)) playbackIdMap.set(oldId, aniId);
+} catch {
+  // Mapping cache is an optimisation; the catalog and playback APIs remain the source of truth.
+}
+
+function savePlaybackId(oldId: string, aniId: string) {
+  playbackIdMap.set(oldId, aniId);
+  try {
+    localStorage.setItem(PLAYBACK_MAP_KEY, JSON.stringify(Object.fromEntries(playbackIdMap)));
+  } catch {
+    // The mapping is cached in memory for this session if local storage is unavailable.
+  }
+}
+
+function normalizedTitle(title: string): string {
+  return title.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+async function resolvePlaybackAniListId(postId: string): Promise<string> {
+  if (postId.startsWith(ANI_POST_PREFIX)) {
+    const id = postId.slice(ANI_POST_PREFIX.length);
+    if (/^\d+$/.test(id)) return id;
+    throw new Error("This title has an invalid AniList playback ID.");
+  }
+  // Before the catalog was restored, AniList IDs were stored without a namespace in local data.
+  if (isAniListNumericId(postId)) return postId;
+  const cached = playbackIdMap.get(postId);
+  if (cached) return cached;
+  const pending = playbackIdPending.get(postId);
+  if (pending) return pending;
+
+  const promise = (async () => {
+    const detail = await api.post(postId);
+    const title = detail.title.trim();
+    if (!title) throw new Error("This title is in the catalog, but has no title to match with the streaming service.");
+    const year = Number(detail.premiered?.match(/\d{4}/)?.[0]) || null;
+    const found = await fetchPage({ search: title, sort: ["SEARCH_MATCH"], perPage: 25 });
+    const target = normalizedTitle(title);
+    let matches = target
+      ? found.filter((m) => [m.title.english, m.title.romaji, m.title.native].some((name) => name && normalizedTitle(name) === target))
+      : [];
+    if (year) matches = matches.filter((m) => m.seasonYear === year);
+    const legacyType = (detail.type ?? "").toLowerCase();
+    const expectedFormat = /movie/.test(legacyType)
+      ? "MOVIE"
+      : /tv\s*short/.test(legacyType)
+        ? "TV_SHORT"
+        : /\b(tv|series)\b/.test(legacyType)
+          ? "TV"
+          : /\bova\b/.test(legacyType)
+            ? "OVA"
+            : /\bona\b/.test(legacyType)
+              ? "ONA"
+              : /special/.test(legacyType)
+                ? "SPECIAL"
+                : null;
+    if (expectedFormat) matches = matches.filter((m) => m.format === expectedFormat);
+    if (matches.length !== 1) {
+      throw new Error("This title is in the catalog, but the streaming service has no safe AniList match for it yet.");
+    }
+    const aniId = String(matches[0].id);
+    savePlaybackId(postId, aniId);
+    return aniId;
+  })().finally(() => playbackIdPending.delete(postId));
+  playbackIdPending.set(postId, promise);
+  return promise;
+}
+
+function anilistPost(media: AniMedia, id = `${ANI_POST_PREFIX}${media.id}`): Post {
+  return { id, poster: media.coverImage?.large ?? "", age: media.isAdult ? "18+" : null, meta: { ...toFeatured(media), id } };
+}
+
+function anilistDetail(media: AniMedia): PostDetail {
+  const detail = toPostDetail(media);
+  const prefix = (id: string) => `${ANI_POST_PREFIX}${id}`;
+  return {
+    ...detail,
+    id: prefix(detail.id),
+    seasons: detail.seasons?.map((s) => ({ ...s, id: prefix(s.id) })) ?? null,
+    related: detail.related?.map((p) => ({ ...p, id: prefix(p.id) })) ?? null,
+    similar: detail.similar?.map((p) => ({ ...p, id: prefix(p.id) })) ?? null,
+  };
+}
 
 export const api = {
   home: async (): Promise<HomeResponse> => {
-    const query = `
-      query {
-        trending: Page(page: 1, perPage: 20) {
-          media(type: ANIME, sort: TRENDING_DESC) { ${MEDIA_FIELDS} }
-        }
-        airing: Page(page: 1, perPage: 20) {
-          media(type: ANIME, status: RELEASING, sort: POPULARITY_DESC) { ${MEDIA_FIELDS} }
-        }
-        popular: Page(page: 1, perPage: 20) {
-          media(type: ANIME, sort: POPULARITY_DESC) { ${MEDIA_FIELDS} }
-        }
-      }
-    `;
-    const data = await anilistQuery<{ trending: { media: AniMedia[] }; airing: { media: AniMedia[] }; popular: { media: AniMedia[] } }>(query, {});
-    const trending = data.trending.media;
-    const airing = data.airing.media;
-    const popular = data.popular.media;
-    const featuredItem = trending[0] || airing[0] || null;
-    const sections: Section[] = [];
-    if (trending.length) sections.push({ name: "Trending", posts: trending.map(toPost) });
-    if (airing.length) sections.push({ name: "Airing", posts: airing.map(toPost) });
-    if (popular.length) sections.push({ name: "Popular", posts: popular.map(toPost) });
-    return { featured: featuredItem ? toFeatured(featuredItem) : null, sections };
+    const data = await request<{ featured?: LegacyFeatured | null; sections?: Array<{ name: string; posts?: LegacyPost[] }> }>("/api/home");
+    return {
+      featured: data.featured ? legacyFeatured(data.featured) : null,
+      sections: (data.sections ?? []).map((s) => ({ name: s.name, posts: (s.posts ?? []).map(legacyPost) })),
+    };
   },
   categories: async (): Promise<Category[]> => {
-    const data = await anilistQuery<{ GenreCollection: string[] }>("query { GenreCollection }", {});
-    return (data.GenreCollection ?? []).map((g) => ({ id: g, name: g }));
+    const data = await request<{ categories?: Array<{ id: string | number; name: string }> }>("/api/categories");
+    return (data.categories ?? []).map((c) => ({ id: String(c.id), name: c.name }));
   },
-  post: async (id: string): Promise<PostDetail> => toPostDetail(await fetchMedia(Number(id))),
+  post: async (id: string): Promise<PostDetail> => {
+    if (id.startsWith(ANI_POST_PREFIX)) {
+      const aniId = id.slice(ANI_POST_PREFIX.length);
+      if (!/^\d+$/.test(aniId)) throw new Error("This title has an invalid AniList ID.");
+      return anilistDetail(await fetchMedia(Number(aniId)));
+    }
+    if (!/^\d+$/.test(id)) throw new Error("This title has an invalid catalog ID.");
+    if (isAniListNumericId(id)) return anilistDetail(await fetchMedia(Number(id)));
+    return legacyDetail(await request<LegacyDetail>("/api/post", { id: Number(id) }));
+  },
   latest: async (page: number): Promise<Post[]> => {
-    const media = await fetchPage({ page, status: "RELEASING", sort: ["POPULARITY_DESC"] });
-    return media.map(toPost);
+    const data = await request<LegacyPostsResponse>("/api/latest", { page });
+    return (data.posts ?? []).map(legacyPost);
   },
   category: async (id: string, page: number): Promise<Post[]> => {
-    const media = await fetchPage({ page, genre: id, sort: ["POPULARITY_DESC"] });
-    return media.map(toPost);
+    const data = await request<LegacyPostsResponse>("/api/category", { id, page });
+    return (data.posts ?? []).map(legacyPost);
   },
   search: async (query: string, page: number): Promise<Post[]> => {
-    const media = await fetchPage({ page, search: query, sort: ["SEARCH_MATCH"] });
-    return media.map(toPost);
+    const data = await request<LegacyPostsResponse>("/api/search", { query, page });
+    const legacy = (data.posts ?? []).map(legacyPost);
+    if (legacy.length || page !== 1 || query.trim().length < 6) return legacy;
+    // Newer catalog entries stay discoverable without making AniList part of everyday browsing.
+    const media = await fetchPage({ search: query.trim(), sort: ["SEARCH_MATCH"] });
+    return media.map((item) => anilistPost(item));
   },
   myList: async (ids: string[], page: number): Promise<Post[]> => {
     const pageSize = 30;
-    const slice = ids.slice((page - 1) * pageSize, page * pageSize).map(Number).filter(Number.isFinite);
+    const slice = ids.slice((page - 1) * pageSize, page * pageSize);
     if (!slice.length) return [];
-    const media = await fetchPage({ ids: slice, perPage: slice.length });
-    const byId = new Map(media.map((m) => [m.id, m]));
-    return slice.map((id) => byId.get(id)).filter((m): m is AniMedia => Boolean(m)).map(toPost);
+    const legacyIds = slice.filter((id) => /^\d+$/.test(id) && Number(id) >= LEGACY_ID_FLOOR);
+    const aniIds = slice
+      .filter((id) => id.startsWith(ANI_POST_PREFIX) || isAniListNumericId(id))
+      .map((id) => (id.startsWith(ANI_POST_PREFIX) ? id.slice(ANI_POST_PREFIX.length) : id))
+      .filter((id) => /^\d+$/.test(id));
+    const [legacy, media] = await Promise.all([
+      legacyIds.length ? request<LegacyPostsResponse>("/api/list", { page, ids: legacyIds.join(",") }) : Promise.resolve({ posts: [] }),
+      aniIds.length ? fetchPage({ ids: aniIds.map(Number), perPage: aniIds.length }) : Promise.resolve([]),
+    ]);
+    const byId = new Map<string, Post>();
+    for (const post of legacy.posts ?? []) byId.set(String(post.id), legacyPost(post));
+    for (const item of media) {
+      const prefixed = `${ANI_POST_PREFIX}${item.id}`;
+      byId.set(prefixed, anilistPost(item));
+      byId.set(String(item.id), anilistPost(item, String(item.id)));
+    }
+    return slice.map((id) => byId.get(id)).filter((post): post is Post => !!post);
   },
 };

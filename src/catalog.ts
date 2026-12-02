@@ -2,7 +2,7 @@
 // rating, format, genres and episode count are looked up per title as the card scrolls into view,
 // a few at a time, and cached on the device so revisits are instant.
 import { useEffect, useState } from "react";
-import { api, type Featured } from "./api";
+import { api, type Featured, type Post } from "./api";
 import { bannerFor, cachedBanner } from "./skips";
 
 export interface PostMeta {
@@ -149,10 +149,11 @@ function whenVisible(el: Element, cb: () => void): () => void {
 }
 
 /** Details for a card, loaded once `ref` is near the viewport (immediately without a ref). */
-export function useMeta(id: string, ref?: React.RefObject<Element>, enabled = true): PostMeta | null {
-  const [meta, setMeta] = useState(() => cachedMeta(id));
+export function useMeta(id: string, ref?: React.RefObject<Element>, enabled = true, supplied?: Featured): PostMeta | null {
+  const [meta, setMeta] = useState(() => cachedMeta(id) ?? (supplied ? toMeta(supplied) : null));
   useEffect(() => {
-    const hit = enabled ? cachedMeta(id) : null;
+    if (enabled && supplied && !cachedMeta(id)) rememberMeta(supplied);
+    const hit = enabled ? cachedMeta(id) ?? (supplied ? toMeta(supplied) : null) : null;
     setMeta(hit);
     if (hit || !enabled) return;
     let live = true;
@@ -162,7 +163,7 @@ export function useMeta(id: string, ref?: React.RefObject<Element>, enabled = tr
       live = false;
       stop?.();
     };
-  }, [id, ref, enabled]);
+  }, [id, ref, enabled, supplied]);
   return meta;
 }
 
@@ -185,14 +186,21 @@ export function useEpisodeCount(id: string, ref: React.RefObject<Element> | unde
 }
 
 /** Details for a whole list at once (filters need every item's genres); `enabled` defers the work. */
-export function useMetas(ids: string[], enabled: boolean): { metas: Map<string, PostMeta>; pending: number } {
+export function useMetas(ids: string[], enabled: boolean, posts: Post[] = []): { metas: Map<string, PostMeta>; pending: number } {
   const key = ids.join(",");
+  const seedKey = posts.filter((p) => p.meta).map((p) => p.id).join(",");
   const [state, setState] = useState<{ key: string; metas: Map<string, PostMeta>; failed: number }>({ key: "", metas: new Map(), failed: 0 });
   useEffect(() => {
     const known = new Map<string, PostMeta>();
+    const supplied = new Map(posts.filter((p) => p.meta).map((p) => [p.id, p.meta!]));
     for (const id of ids) {
       const hit = cachedMeta(id);
       if (hit) known.set(id, hit);
+      else if (supplied.has(id)) {
+        const meta = toMeta(supplied.get(id)!);
+        known.set(id, meta);
+        rememberMeta(supplied.get(id)!);
+      }
     }
     setState({ key, metas: known, failed: 0 });
     if (!enabled) return;
@@ -207,7 +215,7 @@ export function useMetas(ids: string[], enabled: boolean): { metas: Map<string, 
     return () => {
       live = false;
     };
-  }, [key, enabled]);
+  }, [key, enabled, seedKey]);
   const current = state.key === key;
   const metasNow = current ? state.metas : new Map<string, PostMeta>();
   return { metas: metasNow, pending: Math.max(0, ids.length - metasNow.size - (current ? state.failed : 0)) };

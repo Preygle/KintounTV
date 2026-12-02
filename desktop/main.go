@@ -121,7 +121,7 @@ func newHandler(host string, web fs.FS, downloadsDir string) http.Handler {
 			http.Error(rw, "forbidden", http.StatusForbidden)
 			return
 		}
-		isData := strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/stream/") || strings.HasPrefix(r.URL.Path, "/downloads/") || strings.HasPrefix(r.URL.Path, "/skips/") || strings.HasPrefix(r.URL.Path, "/update/") || r.URL.Path == "/hls"
+		isData := strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/playback-api/") || strings.HasPrefix(r.URL.Path, "/stream/") || strings.HasPrefix(r.URL.Path, "/downloads/") || strings.HasPrefix(r.URL.Path, "/skips/") || strings.HasPrefix(r.URL.Path, "/update/") || r.URL.Path == "/hls"
 		// ...and only let our own page use the data endpoints, so other sites open in a browser
 		// cannot use them as a relay.
 		if site := r.Header.Get("Sec-Fetch-Site"); isData && site != "" && site != "same-origin" && site != "none" {
@@ -134,6 +134,8 @@ func newHandler(host string, web fs.FS, downloadsDir string) http.Handler {
 			go focusWindow()
 		case strings.HasPrefix(r.URL.Path, "/api/"):
 			proxyAPI(rw, r, cache)
+		case strings.HasPrefix(r.URL.Path, "/playback-api/"):
+			proxyPlaybackAPI(rw, r, cache)
 		case strings.HasPrefix(r.URL.Path, "/stream/"):
 			streams.serve(rw, r)
 		case r.URL.Path == "/hls":

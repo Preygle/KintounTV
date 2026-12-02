@@ -1,10 +1,16 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import { UPSTREAM_BASE, UPSTREAM_HEADERS } from "./upstream.mjs";
+import { CATALOG_API_BASE, CATALOG_HEADERS, PLAYBACK_API_BASE, PLAYBACK_HEADERS } from "./upstream.mjs";
 import { handleStream } from "./stream.mjs";
 import pkg from "./package.json";
 
-const upstream = new URL(UPSTREAM_BASE);
+const catalog = new URL(CATALOG_API_BASE);
+const playback = new URL(PLAYBACK_API_BASE);
+
+function rewriteApiPath(path: string, prefix: string, base: URL): string {
+  const request = new URL(path, "http://localhost");
+  return `${base.pathname.replace(/\/+$/, "")}${request.pathname.slice(prefix.length)}${request.search}`;
+}
 
 export default defineConfig({
   define: { __APP_VERSION__: JSON.stringify(pkg.version) },
@@ -22,10 +28,16 @@ export default defineConfig({
   server: {
     proxy: {
       "/api": {
-        target: upstream.origin,
+        target: catalog.origin,
         changeOrigin: true,
-        headers: UPSTREAM_HEADERS,
-        rewrite: (path) => path.replace(/^\/api/, ""),
+        headers: CATALOG_HEADERS,
+        rewrite: (path) => rewriteApiPath(path, "/api", catalog),
+      },
+      "/playback-api": {
+        target: playback.origin,
+        changeOrigin: true,
+        headers: PLAYBACK_HEADERS,
+        rewrite: (path) => rewriteApiPath(path, "/playback-api", playback),
       },
     },
   },

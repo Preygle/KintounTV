@@ -83,6 +83,7 @@ export function useDownloads(): State {
 
 export interface DownloadRequest {
   postId: string;
+  streamId: string;
   title: string;
   poster: string;
   lang: "sub" | "dub";
@@ -94,7 +95,7 @@ export async function addDownloads(r: DownloadRequest): Promise<void> {
   // A few hundred episodes per request keeps the URL a sensible length.
   for (let i = 0; i < r.episodes.length; i += 150) {
     const eps = r.episodes.slice(i, i + 150).map((e) => ({ id: e.id, number: e.number, name: e.name === `Episode ${e.number}` ? "" : e.name }));
-    await call("add", { post: String(r.postId), title: r.title, poster: r.poster, lang: r.lang, quality: String(r.quality), eps: JSON.stringify(eps) });
+    await call("add", { post: String(r.postId), stream: r.streamId, title: r.title, poster: r.poster, lang: r.lang, quality: String(r.quality), eps: JSON.stringify(eps) });
   }
   schedule();
 }

@@ -1,25 +1,35 @@
 # How KintounTV works
 
 KintounTV is a React and TypeScript app (`src/`) shipped as a website, a Windows desktop app, and an
-Android app. The catalog and playback now use separate services: AniList supplies catalog data, and
-a self-hosted Anivexa API supplies episode lists and stream links.
+Android app. The original AniLab API supplies browsing and catalog data. A self-hosted Anivexa API
+is used only for episode lists and stream links.
 
 ## Request paths
 
 | Data | Request path | Implementation |
 | --- | --- | --- |
-| Catalog: home, search, genres, title details and franchise relations | AniList GraphQL directly from the app | `src/api.ts` |
-| Playback lookup: episode lists and watch responses | `/api/*`, proxied to Anivexa | Vite dev proxy, `server.mjs`, `desktop/api.go`, Android `LocalServer.java` |
+| Catalog: home, search, genres, title details and franchise relations | `/api/*`, proxied to the original AniLab API | Vite dev proxy, `server.mjs`, `desktop/api.go`, Android `LocalServer.java` |
+| AniList-only title search fallback | AniList GraphQL, only when legacy search has no results | `src/api.ts` |
+| Playback lookup: episode lists and watch responses | `/playback-api/*`, proxied to Anivexa | Vite dev proxy, `server.mjs`, `desktop/api.go`, Android `LocalServer.java` |
 | HLS playlists, keys and media segments | `/hls?u=...` on the app's local origin | `stream.mjs`, `desktop/stream.go`, Android `LocalServer.java` |
 | IntroDB skip data | `/skips/introdb` | `stream.mjs`, `desktop/stream.go`, Android `LocalServer.java` |
 
-AniList requests are cached in memory by the client. Playback lookup requests go to the Anivexa API;
-the Windows and Node proxies avoid caching `watch/` and `stream/` responses because they can contain
-short-lived signed CDN URLs. Episode lists are cached briefly by the client.
+The legacy catalog drives ordinary home, search, genre and title browsing, including the original
+grouped, image-led genre page. AniList is not queried while browsing genres. On a legacy search miss,
+AniList search lets users find newer titles; these IDs use the `al:` prefix and their metadata is
+seeded from the search response. AniList requests are cached by the client.
+
+When a legacy title is played, its detail title, year and format are matched conservatively against
+AniList. The resulting AniList ID is cached on the device. A missing or ambiguous match leaves the
+catalog and detail page usable and shows a playback message. If episode metadata is available,
+KintounTV still shows episode numbers and reports clearly when Anivexa has no sources. Playback
+lookup requests go to Anivexa; the Windows and Node proxies avoid caching `watch/` and `stream/`
+responses because they can contain short-lived signed CDN URLs. Episode lists are cached briefly by
+the client.
 
 ## Playback
 
-The app calls Anivexa's episode route with the selected provider names and an AniList ID:
+The app calls Anivexa's episode route with the selected provider names and a resolved AniList ID:
 
 ```text
 GET /episodes/{provider}/{provider}/.../{anilistId}?map=false
@@ -47,9 +57,8 @@ The Node and Windows relays fetch the selected playlist and rewrite variant, key
 segment URIs back through `/hls`, preserving the required referer. They decode Base64-plus-XOR
 encoded playlists when a playlist key is supplied, and unwrap the PNG/WebP-wrapped FlixCloud segment
 format. Playlist responses are not cached; media segments can be cached privately by the local
-relay. Android has a separate Java relay implementation in `LocalServer.java`; it currently handles
-ordinary HLS URI rewriting and referer forwarding, but does not yet include the desktop relay's
-playlist-key and image-wrapped segment decoding.
+relay. Android's separate Java relay in `LocalServer.java` also carries playlist keys through
+rewritten URLs and decodes keyed manifests and image-wrapped FlixCloud segments.
 
 ### Running the playback API
 
@@ -72,11 +81,12 @@ npm run dev
 # Or use `npm start` after `npm run build`, or launch the desktop executable in this terminal.
 ```
 
-The Android API base is currently a source constant in `android/src/app/kintountv/player/LocalServer.java`.
-Point it at an address reachable from the phone and rebuild the APK; `localhost` on Android refers
-to the phone itself. For external use, deploy the API to a reachable host and follow the deployment
-guidance in [`anivexa-api/README.md`](../anivexa-api/README.md). A desktop build also needs that API
-available while the app runs.
+The Android catalog and playback bases are source constants in
+`android/src/app/kintountv/player/LocalServer.java`. Point the playback base at an address reachable
+from the phone and rebuild the APK; `localhost` on Android refers to the phone itself. For external
+use, deploy the API to a reachable host and follow the deployment guidance in
+[`anivexa-api/README.md`](../anivexa-api/README.md). A desktop build also needs that API available
+while the app runs.
 
 ### Checking provider playback
 

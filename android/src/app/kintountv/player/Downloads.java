@@ -62,10 +62,11 @@ final class Downloads {
     private static final int TRIES = 3;
     private static final int MAX_SEGMENT = 64 << 20;
     private static final Pattern SAFE = Pattern.compile("[^A-Za-z0-9_-]+");
+    private static final Pattern DOWNLOAD_POST_ID = Pattern.compile("^(?:[A-Za-z0-9_./-]{1,128}|al:[0-9]{1,12})$");
     private static final Pattern RESOLUTION = Pattern.compile("RESOLUTION=\\d+x(\\d+)");
 
     static final class Job {
-        String id, postId, title = "", poster = "", episodeId, number = "", name = "", lang, status = "queued", error;
+        String id, postId, streamId = "", title = "", poster = "", episodeId, number = "", name = "", lang, status = "queued", error;
         int quality, height, segments, done;
         long bytes, added;
         double duration;
@@ -75,7 +76,7 @@ final class Downloads {
 
         JSONObject toJson() throws Exception {
             JSONObject o = new JSONObject()
-                    .put("id", id).put("postId", postId).put("title", title).put("poster", poster)
+                    .put("id", id).put("postId", postId).put("streamId", streamId).put("title", title).put("poster", poster)
                     .put("episodeId", episodeId).put("number", number).put("name", name).put("lang", lang)
                     .put("quality", quality).put("height", height).put("status", status)
                     .put("segments", segments).put("done", done).put("bytes", bytes).put("duration", duration).put("added", added);
@@ -87,6 +88,7 @@ final class Downloads {
             Job j = new Job();
             j.id = o.optString("id");
             j.postId = o.optString("postId");
+            j.streamId = o.optString("streamId", j.postId);
             j.title = o.optString("title");
             j.poster = o.optString("poster");
             j.episodeId = o.optString("episodeId");
@@ -222,7 +224,7 @@ final class Downloads {
         return new JSONObject().put("items", items).put("dir", dir.getAbsolutePath());
     }
 
-    private synchronized void add(String postId, String title, String poster, String lang, int quality, JSONArray eps) {
+    private synchronized void add(String postId, String streamId, String title, String poster, String lang, int quality, JSONArray eps) {
         boolean first = jobs.isEmpty();
         for (int i = 0; i < eps.length(); i++) {
             JSONObject ep = eps.optJSONObject(i);
@@ -239,6 +241,7 @@ final class Downloads {
             Job j = new Job();
             j.id = id;
             j.postId = postId;
+            j.streamId = streamId;
             j.title = title;
             j.poster = poster;
             j.episodeId = ep.optString("id");
@@ -468,14 +471,15 @@ final class Downloads {
     /** A server in the wanted language, its rendition at or below the wanted height (or exactly `height`). */
     private Rendition resolve(Job j, int height) throws Exception {
         Resolver res = resolver;
-        JSONArray list = new JSONObject(res.servers(j.postId, j.episodeId)).optJSONArray("list");
+        String streamId = j.streamId == null || j.streamId.isEmpty() ? j.postId : j.streamId;
+        JSONArray list = new JSONObject(res.servers(streamId, j.episodeId)).optJSONArray("list");
         Exception last = new IOException("no " + j.lang.toUpperCase(Locale.ROOT) + " servers for episode " + j.number);
         Set<String> tried = new HashSet<>();
         for (int i = 0; list != null && i < list.length(); i++) {
             JSONObject s = list.optJSONObject(i);
             if (s == null || !j.lang.equals(s.optString("lang")) || !tried.add(s.optString("id"))) continue;
             try {
-                String[] link = res.link(j.postId, s.optString("id"));
+                String[] link = res.link(streamId, s.optString("id"));
                 return pickRendition(link[0], link.length > 1 ? link[1] : "", j.quality, height);
             } catch (Exception e) {
                 last = e;
@@ -663,8 +667,10 @@ final class Downloads {
                 return LocalServer.json(200, snapshot().toString());
             case "/downloads/add": {
                 String post = url.getQueryParameter("post");
+                String stream = url.getQueryParameter("stream");
+                if (stream == null || stream.isEmpty()) stream = post;
                 String lang = url.getQueryParameter("lang");
-                if (post == null || !LocalServer.ID.matcher(post).matches() || !("sub".equals(lang) || "dub".equals(lang))) {
+                if (post == null || !DOWNLOAD_POST_ID.matcher(post).matches() || stream == null || !LocalServer.ID.matcher(stream).matches() || !("sub".equals(lang) || "dub".equals(lang))) {
                     return LocalServer.json(400, LocalServer.error("invalid download"));
                 }
                 int quality;
@@ -674,7 +680,7 @@ final class Downloads {
                     quality = 720;
                 }
                 JSONArray eps = new JSONArray(url.getQueryParameter("eps") == null ? "[]" : url.getQueryParameter("eps"));
-                add(post, nonNull(url.getQueryParameter("title")), nonNull(url.getQueryParameter("poster")), lang, quality > 0 ? quality : 720, eps);
+                add(post, stream, nonNull(url.getQueryParameter("title")), nonNull(url.getQueryParameter("poster")), lang, quality > 0 ? quality : 720, eps);
                 return LocalServer.json(200, snapshot().toString());
             }
             case "/downloads/action": {

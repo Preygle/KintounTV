@@ -37,7 +37,7 @@ interface PosterCardProps {
 /** Vertical 2:3 poster with its title, rating, format and episode count below. */
 export function PosterCard({ post, release, onRemove }: PosterCardProps) {
   const ref = useRef<HTMLDivElement>(null);
-  const meta = useMeta(post.id, ref);
+  const meta = useMeta(post.id, ref, true, post.meta);
   const episodes = useEpisodeCount(post.id, ref, !!meta && meta.type !== "Movie");
   return (
     <div className="card" ref={ref}>

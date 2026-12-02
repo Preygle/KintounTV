@@ -167,8 +167,15 @@ export default function Player({ src, overlay, skip, startAt = 0, title, subtitl
           maxBufferLength: 30,
           maxMaxBufferLength: 60,
           backBufferLength: 30,
+          // Start with the provider's lowest rendition so the first segment can arrive quickly;
+          // Auto ABR raises quality once it has measured the connection.
+          startLevel: 0,
           enableWorker: true,
           startFragPrefetch: true,
+          // A dead provider should fail over after one manifest attempt. Fragment retries stay
+          // generous so a genuinely slow connection can still recover without switching servers.
+          manifestLoadingMaxRetry: 0,
+          levelLoadingMaxRetry: 1,
           // In Auto, don't fetch 1080p for a small window; fullscreen raises the cap.
           capLevelToPlayerSize: true,
         });

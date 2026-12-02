@@ -104,7 +104,7 @@ function Trending({ title, posts }: { title: string; posts: Post[] }) {
   const [genre, setGenre] = useState("All");
   const filtering = genre !== "All";
   const ids = posts.map((p) => p.id);
-  const { metas, pending } = useMetas(ids, filtering);
+  const { metas, pending } = useMetas(ids, filtering, posts);
   const shown = filtering ? posts.filter((p) => metas.get(p.id)?.genres.includes(genre)) : posts;
   return (
     <Row
