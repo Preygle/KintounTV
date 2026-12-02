@@ -309,6 +309,9 @@ interface AnivexaStream {
   type: string;
   server?: string;
   referer?: string;
+  headers?: Record<string, string>;
+  playlist_key?: string;
+  key?: string;
   isActive?: boolean;
   priority?: number;
 }
@@ -319,23 +322,20 @@ interface AnivexaWatchResponse {
 
 const NON_PROVIDER_KEYS = new Set(["page", "type", "mappings"]);
 
-// Anivexa aggregates 14 scraper sites; tested across several titles (One Piece, Attack on
-// Titan, Frieren, Jujutsu Kaisen), these are the ones that consistently return real, matching
-// sub+dub episode lists AND resolve to a playable stream. The rest were dropped: anihq/anizone/
-// animeheaven/mmani are sub-only and redundant with these; animenosub is inconsistent (empty on
-// half the titles tested); pahenime and animeonsen error on every title tested (no catalog
-// match); animedunya returned 0 episodes on every title tested. Asking Anivexa for only these
-// (via its filtered /episodes/:provider.../:anilistId route) also cuts cold-cache latency a lot
-// — it isn't waiting on providers that are going to fail anyway.
+// Three tested sources per audio track. The selected routes produced readable MPEG-TS/fMP4
+// segments; exclude providers that return only embeds, MP4 files, or unsupported encrypted images.
 const PROVIDER_LABELS: Record<string, string> = {
-  reanime: "ReAnime",
-  aniwaves: "AniWaves",
-  kaa: "KickAssAnime",
+  anizone: "AniZone",
+  anihq: "AniHQ",
   anipm: "Ani.pm",
+  kaa: "KickAssAnime",
   anikoto: "AniKoto",
-  animegg: "AnimeGG",
 };
-const PROVIDERS = Object.keys(PROVIDER_LABELS);
+const PROVIDERS_BY_AUDIO: Record<"sub" | "dub", string[]> = {
+  sub: ["anizone", "anihq", "anipm"],
+  dub: ["anipm", "anikoto", "kaa"],
+};
+const PROVIDERS = [...new Set([...PROVIDERS_BY_AUDIO.sub, ...PROVIDERS_BY_AUDIO.dub])];
 
 // Full /episodes/:provider.../:anilistId payload, shared by episodes()/servers()/source().
 const episodesCache = new Map<string, { at: number; promise: Promise<AnivexaEpisodesResponse> }>();
@@ -379,22 +379,45 @@ export const watchApi = {
     const payload = await fetchEpisodesPayload(postId);
     const num = Number(episodeId);
     const servers: Server[] = [];
-    for (const [provider, data] of providerEntries(payload)) {
-      for (const audio of ["sub", "dub"] as const) {
+    const byProvider = new Map(providerEntries(payload));
+    for (const audio of ["sub", "dub"] as const) {
+      for (const provider of PROVIDERS_BY_AUDIO[audio]) {
+        const data = byProvider.get(provider);
+        if (!data) continue;
         const ep = data.episodes?.[audio]?.find((e) => e.number === num);
         if (ep?.id) servers.push({ id: ep.id, lang: audio, name: `${PROVIDER_LABELS[provider] ?? provider} (${audio === "sub" ? "Sub" : "Dub"})` });
       }
     }
     return servers;
   },
-  // serverId is the Anivexa-provided relative watch path, e.g. "watch/anihq/21/sub/anihq-1".
+  // serverId is the Anivexa-provided relative watch path, e.g. "watch/reanime/21/sub/reanime-1".
   source: async (_postId: string, serverId: string): Promise<string> => {
-    const watch = await fetchJson<AnivexaWatchResponse>(`/api/${serverId}`);
-    const streams = watch.streams ?? [];
-    const pick = streams.find((s) => s.isActive) ?? streams[0];
+    const watch = await fetchJson<AnivexaWatchResponse>(`/api/${serverId}`, { cache: "no-store" });
+    // The player is HLS-only. Exclude MP4/embed responses; the relay handles ReAnime's
+    // encrypted manifests and image-wrapped segments.
+    const streams = (watch.streams ?? []).filter((s) => {
+      const kind = String(s.type ?? "").toLowerCase();
+      const isHls = /hls|m3u8|mpegurl/.test(kind) || /\.m3u8(?:$|[?#])/i.test(s.url);
+      return isHls;
+    });
+    const provider = serverId.split("/")[1];
+    streams.sort((a, b) => {
+      // Live probes show Ani.pm's primary settlement URL can return a dead manifest while its
+      // Beta mirror is playable; choose that mirror first when Anivexa supplies both.
+      if (provider === "anipm") {
+        const betaOrder = Number(b.server === "Beta") - Number(a.server === "Beta");
+        if (betaOrder) return betaOrder;
+      }
+      return Number(Boolean(b.isActive)) - Number(Boolean(a.isActive)) || (b.priority ?? 0) - (a.priority ?? 0);
+    });
+    const pick = streams[0];
     if (!pick?.url) throw new Error("This server has no video right now — try another one");
     const params = new URLSearchParams({ u: pick.url });
-    if (pick.referer) params.set("ref", pick.referer);
+    const headerReferer = Object.entries(pick.headers ?? {}).find(([name]) => name.toLowerCase() === "referer")?.[1];
+    const referer = pick.referer || headerReferer || (provider === "reanime" ? "https://flixcloud.cc/" : "");
+    if (referer) params.set("ref", referer);
+    const playlistKey = pick.playlist_key || pick.key;
+    if (playlistKey) params.set("pk", playlistKey);
     return `/hls?${params}`;
   },
 };

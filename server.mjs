@@ -27,9 +27,12 @@ async function proxy(req, res, url) {
     const headers = { ...UPSTREAM_HEADERS };
     if (req.headers.accept) headers.Accept = req.headers.accept;
     const upstream = await fetch(UPSTREAM_BASE + upstreamPath, { method: "GET", headers });
+    const cacheControl = upstreamPath.startsWith("watch/") || upstreamPath.startsWith("stream/")
+      ? "no-store"
+      : "public, max-age=60";
     res.writeHead(upstream.status, {
       "Content-Type": upstream.headers.get("content-type") ?? "application/json",
-      "Cache-Control": "public, max-age=60",
+      "Cache-Control": cacheControl,
     });
     res.end(Buffer.from(await upstream.arrayBuffer()));
   } catch (err) {

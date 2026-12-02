@@ -1,97 +1,133 @@
 # How KintounTV works
 
-KintounTV is one web app (`src/`) shipped three ways: as a website (`server.mjs`), as a Windows app
-(`desktop/`) and as an Android app (`android/`). Each host serves the same built bundle and the same
-three data endpoints, so the web code doesn't know which one it runs in:
+KintounTV is a React and TypeScript app (`src/`) shipped as a website, a Windows desktop app, and an
+Android app. The catalog and playback now use separate services: AniList supplies catalog data, and
+a self-hosted Anivexa API supplies episode lists and stream links.
 
-| Endpoint | Purpose | Web | Windows | Android |
-| --- | --- | --- | --- | --- |
-| `/api/*` | Catalog proxy | `server.mjs` | `api.go` | `LocalServer.java` |
-| `/stream/episodes\|servers\|source` | Episode and stream lookup | `stream.mjs` | `stream.go` | `LocalServer.java` |
-| `/hls?u=` | Playlist and segment relay | `stream.mjs` | `stream.go` | `LocalServer.java` |
+## Request paths
 
-Data endpoints refuse cross-site requests (`Sec-Fetch-Site`), so other pages can't use them as a relay.
+| Data | Request path | Implementation |
+| --- | --- | --- |
+| Catalog: home, search, genres, title details and franchise relations | AniList GraphQL directly from the app | `src/api.ts` |
+| Playback lookup: episode lists and watch responses | `/api/*`, proxied to Anivexa | Vite dev proxy, `server.mjs`, `desktop/api.go`, Android `LocalServer.java` |
+| HLS playlists, keys and media segments | `/hls?u=...` on the app's local origin | `stream.mjs`, `desktop/stream.go`, Android `LocalServer.java` |
+| IntroDB skip data | `/skips/introdb` | `stream.mjs`, `desktop/stream.go`, Android `LocalServer.java` |
+
+AniList requests are cached in memory by the client. Playback lookup requests go to the Anivexa API;
+the Windows and Node proxies avoid caching `watch/` and `stream/` responses because they can contain
+short-lived signed CDN URLs. Episode lists are cached briefly by the client.
+
+## Playback
+
+The app calls Anivexa's episode route with the selected provider names and an AniList ID:
+
+```text
+GET /episodes/{provider}/{provider}/.../{anilistId}?map=false
+```
+
+Each provider's episode entries include a ready-to-use watch route. The app requests that route to
+resolve stream URLs, then chooses an HLS playlist (`type` indicates HLS or the URL ends in `.m3u8`).
+It prefers the Beta mirror when Ani.pm returns one; otherwise it uses the active and higher-priority
+HLS stream. The stream's `referer` or `headers.Referer` is passed to the relay. If the API supplies a
+`playlist_key` or `key`, that key is carried to the relay too. Playback lookup requests use
+`cache: no-store` in the client.
+
+The Windows and web player currently expose three tested HLS providers per audio track:
+
+| Audio | Provider order |
+| --- | --- |
+| Sub | AniZone, AniHQ, Ani.pm |
+| Dub | Ani.pm, AniKoto, KickAssAnime |
+
+These are ordered fallbacks, not a guarantee that every provider has every episode. When a selected
+server fails, the player can try the next server for that track. The wider Anivexa API still exposes
+other providers, but the Windows/web player does not list them.
+
+The Node and Windows relays fetch the selected playlist and rewrite variant, key, initialization and
+segment URIs back through `/hls`, preserving the required referer. They decode Base64-plus-XOR
+encoded playlists when a playlist key is supplied, and unwrap the PNG/WebP-wrapped FlixCloud segment
+format. Playlist responses are not cached; media segments can be cached privately by the local
+relay. Android has a separate Java relay implementation in `LocalServer.java`; it currently handles
+ordinary HLS URI rewriting and referer forwarding, but does not yet include the desktop relay's
+playlist-key and image-wrapped segment decoding.
+
+### Running the playback API
+
+There is no hosted Anivexa instance supplied by KintounTV. Run the copy in this repository for local
+development:
+
+```sh
+cd anivexa-api
+npm install
+npm start
+```
+
+It listens on port `4000` by default. In a second terminal at the repository root, the Node web
+server and Windows desktop server default to `http://localhost:4000/`; set `ANIVEXA_API_BASE` in the
+process environment before starting either if your API is elsewhere. For example, in PowerShell:
+
+```powershell
+$env:ANIVEXA_API_BASE = "https://your-api.example/"
+npm run dev
+# Or use `npm start` after `npm run build`, or launch the desktop executable in this terminal.
+```
+
+The Android API base is currently a source constant in `android/src/app/kintountv/player/LocalServer.java`.
+Point it at an address reachable from the phone and rebuild the APK; `localhost` on Android refers
+to the phone itself. For external use, deploy the API to a reachable host and follow the deployment
+guidance in [`anivexa-api/README.md`](../anivexa-api/README.md). A desktop build also needs that API
+available while the app runs.
+
+### Checking provider playback
+
+The provider checker in `anivexa-api/scripts/provider-check.js` can test all providers and both audio
+tracks against the running API. It checks episode and watch routes, then verifies HLS manifests and a
+bounded media sample where the source permits it. Results depend on the title, network and current
+upstream availability; they are not permanent rankings. See the test instructions in
+[`anivexa-api/README.md`](../anivexa-api/README.md#local-provider-and-extractor-tests).
 
 ## Windows app
 
-`desktop/main.go` embeds the built site in a ~7.5 MB native exe. It serves the site and the endpoints on
-`127.0.0.1:47613` and shows them in a WebView2 window. The address is fixed, so the page origin, and
-with it saved data, stays the same across launches. A second launch focuses the open window.
-Fullscreen video makes the window itself borderless and monitor-sized through the
-`kintounSetFullscreen` binding (`window.go`). The WebView2 profile lives in
-`%LOCALAPPDATA%\KintounTV\WebView2`. Builds from before the rename used `%LOCALAPPDATA%\AniLab`, and
-that profile is moved over once on first start.
+`desktop/main.go` embeds the built site in a native executable. It serves the site and local data
+routes on `127.0.0.1:47613` and shows them in a WebView2 window. The fixed address keeps the page
+origin, and saved data, stable across launches. A second launch focuses the open window. Fullscreen
+video makes the window borderless and monitor-sized through the `kintounSetFullscreen` binding
+(`window.go`). The WebView2 profile lives in `%LOCALAPPDATA%\KintounTV\WebView2`. Builds from before
+the rename used `%LOCALAPPDATA%\AniLab`, and that profile is moved once on first start.
 
 ## Android app
 
-A WebView wrapper (`android/src`) built with the plain SDK tools: aapt2, javac, d8 and apksigner, no
-Gradle. The site is bundled in the APK and served from `https://appassets.androidplatform.net` via
-`shouldInterceptRequest`. `LocalServer.java` answers the data endpoints like the Go server does. Video
-fullscreen uses `onShowCustomView`.
-
-## Catalog API
-
-The catalog comes from the API used by the AniLab Android app (`com.xo.anilab` 1.0.5), recovered from
-its APK with [REA](https://github.com/morluto/rea). Base `https://anilab2.amdapi.click/api/`; the
-proxies add the headers the app sends (`app-id`, `app-version`, `os-version`, `os-id`, see
-`upstream.mjs`).
-
-| Endpoint | Params | Response |
-| --- | --- | --- |
-| `GET home` | — | `{ featured, sections[{ name, posts }] }` |
-| `GET categories` | — | `{ categories[{ id, name }] }` |
-| `GET category` | `id`, `page` | `{ posts[{ id, poster, age }] }` |
-| `GET latest` | `page` | `{ posts }` |
-| `GET search` | `query`, `page` | `{ posts }` |
-| `POST list` | `page`, body `{ ids }` | `{ posts }` (the page calls `GET /api/list?ids=`; the proxies convert) |
-| `GET post` | `id` | detail: overview, seasons, related, similar, `playerConfig` |
-| `GET config` | — | `{ messages }` (server-pushed promo dialogs, not used) |
-
-Paging starts at 1 and ends on the first empty page. The proxy is needed because the upstream only
-allows cross-origin `GET`, and the list endpoint is a `POST`.
-
-## Streaming
-
-The original app hands playback to a separate app, KYOTO Player (`com.kyotoplayer` 1.2.6). Its flow,
-analyzed with REA, is reimplemented in `desktop/stream.go`, `stream.mjs` and `LocalServer.java`:
-
-| Step | Request | Result |
-| --- | --- | --- |
-| 1 | `GET https://app.kyotoplayer.com/api/v4/post?id=<post id>` | URL templates: `episodes`, `servers`, `server{url, headers}` |
-| 2 | `episodes` | `{ list[{ id, name, number, filler }] }` |
-| 3 | `servers` (`%id%` = episode id) | `{ list[{ id, lang, name }] }` (SUB/DUB) |
-| 4 | `server.url` (`%id%` = server id) + `Referer`/`X-Requested-With` headers | `{ link }`: an HLS master playlist |
-
-The video CDN sends no CORS headers, so `/hls?u=` relays playlists (rewriting every URI) and the
-MPEG-TS segments (served by the CDN with an `.xls` extension). Playback uses
-[hls.js](https://github.com/video-dev/hls.js), loaded only on the Watch page, with the player
-capping quality to its size by default.
+The Android shell (`android/src`) is built with the plain SDK tools: aapt2, javac, d8 and apksigner,
+without Gradle. The site is bundled in the APK and served from
+`https://appassets.androidplatform.net` via `shouldInterceptRequest`. `LocalServer.java` handles
+local routes and video fullscreen uses `onShowCustomView`. The playback API base is a Java source
+constant, and the Android HLS relay has not yet been brought to feature parity with the Windows/Node
+relay; see [Playback](#playback).
 
 ## Intro and credits skipping
 
 `src/skips.ts` gets timestamps from [AniSkip](https://api.aniskip.com), community data keyed by
-MyAnimeList id. Titles are matched to MAL ids through AniList's search (title, year and format; cached
-on the device). AniSkip is queried with the exact episode length, so timings are matched to the right
-encode:
+MyAnimeList id. Titles are matched to MAL ids through AniList's search (title, year and format;
+cached on the device). AniSkip is queried with the exact episode length, so timings are matched to
+the right encode:
 
 - timings from an encode within 5 seconds of ours are skipped automatically;
 - timings within 20 seconds are only offered as a **Skip** button;
 - anything further off is ignored.
 
 The catalog numbers sequel seasons continuously (season 2 may start at episode 171) while AniSkip
-restarts at 1, so episodes are renumbered per season. Coverage depends on AniSkip: about 40% of
-currently airing titles had timings when this was written.
+restarts at 1, so episodes are renumbered per season. Coverage depends on AniSkip.
 
 ## Sync
 
 `src/sync.ts` talks to Firebase through its REST APIs; there's no SDK.
 
 - **Accounts:** Firebase email/password. A plain username maps to a fixed synthetic email address; a
-  real email address also works and enables "Forgot password". Refresh tokens don't expire on a
+  real email address also works and enables **Forgot password**. Refresh tokens don't expire on a
   schedule, so each device signs in once.
 - **Storage:** one Firestore document per account (`users/{uid}`; field `data` holds the JSON payload).
-- **Merging:** every My List add and removal and every history entry is timestamped. For each entry the
-  newest change wins; removals and "Clear history" are kept as tombstones (`mergeMyList`,
+- **Merging:** every My List add and removal and every history entry is timestamped. For each entry
+  the newest change wins; removals and **Clear history** are kept as tombstones (`mergeMyList`,
   `mergeProgress`). Thumbnails stay on the device.
 - **When:** on launch, about 3 seconds after a My List change, at most once a minute while watching,
   when the app regains focus, and every 5 minutes.
@@ -118,12 +154,3 @@ currently airing titles had timings when this was written.
 
 For local testing, `VITE_FIREBASE_AUTH_EMULATOR` and `VITE_FIREBASE_FIRESTORE_EMULATOR` point the app
 at the Firebase emulators.
-
-## Differences from the original app
-
-- **Watch** plays in the app instead of launching KYOTO Player. It adds an episode browser (ranges,
-  filter, sort), SUB/DUB servers with failover, prev/next, auto-next, resume, keyboard shortcuts and
-  intro skipping. Downloads are not included.
-- Server-pushed promo dialogs (`config` messages), Firebase Analytics/Crashlytics and OneSignal push
-  are dropped.
-- Share copies the title's link instead of the server's "download the app" text.

@@ -27,14 +27,18 @@ func proxyAPI(rw http.ResponseWriter, r *http.Request, cache *apiCache) {
 		return
 	}
 	upstreamPath := strings.TrimPrefix(r.URL.Path, "/api/")
+	// Watch payloads can contain signed CDN links that expire much sooner than catalog data.
+	cacheable := !strings.HasPrefix(upstreamPath, "watch/") && !strings.HasPrefix(upstreamPath, "stream/")
 	target := upstreamBase + upstreamPath
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
 
-	if e, ok := cache.get(target); ok {
-		writeAPI(rw, e.status, e.contentType, e.body)
-		return
+	if cacheable {
+		if e, ok := cache.get(target); ok {
+			writeAPI(rw, e.status, e.contentType, e.body)
+			return
+		}
 	}
 
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil)
@@ -55,7 +59,7 @@ func proxyAPI(rw http.ResponseWriter, r *http.Request, cache *apiCache) {
 		return
 	}
 	contentType := res.Header.Get("Content-Type")
-	if res.StatusCode == http.StatusOK {
+	if cacheable && res.StatusCode == http.StatusOK {
 		cache.put(target, apiEntry{status: res.StatusCode, contentType: contentType, body: data, at: time.Now()})
 	}
 	writeAPI(rw, res.StatusCode, contentType, data)

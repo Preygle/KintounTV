@@ -59,11 +59,12 @@ npm start
 npm run test:providers
 ```
 
-The live test checks provider episode catalogs, a selected watch route per provider, registered embed extractors, and returned HLS, DASH, or media sources. It reports the watch API status separately from playback verification, validates manifests or a bounded media response, and reports whether a returned FlixCloud playlist key decrypts its manifest. It uses the configured AniList ID for each provider by default; pass another title, select providers, or change the API origin:
+The live test checks each provider's episode catalog and both SUB and DUB watch routes by default. It reports the watch API status separately from playback verification, follows HLS variants, checks playlist-key decoding when a FlixCloud key is returned, and probes a bounded initialization or first media segment. It also reports DASH and direct media URLs, but the KintounTV Windows/web player currently accepts HLS only. The live check runs against current upstream sites, so results can vary by title, region, network and time. It uses the configured AniList ID for each provider by default; pass another title, select providers or an audio track, or change the API origin:
 
 ```bash
 npm run test:providers -- --anime-id 113415
 npm run test:providers -- --anime-id 113415 --provider reanime,anihq
+npm run test:providers -- --anime-id 113415 --audio sub
 npm run test:providers -- --origin http://localhost:4000
 ```
 
@@ -85,6 +86,10 @@ The report separates provider errors from titles with no matching episodes. A pr
 | Ani.pm | `anipm` |
 | AnimeHeaven | `animeheaven` |
 | MMani | `mmani` |
+
+KintounTV's Windows/web player currently keeps three HLS playback choices per track: **AniZone,
+AniHQ and Ani.pm** for SUB; **Ani.pm, AniKoto and Kickassanime** for DUB. The other providers above
+remain available from the API and live checker, but are not shown in that player's server list.
 
 The shared extractor inventory and deterministic fixture coverage are:
 

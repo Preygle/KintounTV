@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -30,5 +31,34 @@ func TestListGetBecomesPost(t *testing.T) {
 	}
 	if len(res.Posts) != 2 {
 		t.Fatalf("want 2 posts, got %d: %s", len(res.Posts), rec.Body.String())
+	}
+}
+
+func TestWatchResponsesAreNotCached(t *testing.T) {
+	calls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		calls++
+		rw.Header().Set("Content-Type", "application/json")
+		rw.Write([]byte(`{"streams":[{"url":"https://cdn.example/master.m3u8"}]}`))
+	}))
+	defer upstream.Close()
+
+	previous := upstreamBase
+	upstreamBase = upstream.URL + "/"
+	defer func() { upstreamBase = previous }()
+	cache := newAPICache()
+	path := "/api/watch/anipm/16498/dub/anipm-1"
+	for i := 0; i < 2; i++ {
+		recorder := httptest.NewRecorder()
+		proxyAPI(recorder, httptest.NewRequest(http.MethodGet, path, nil), cache)
+		if recorder.Code != http.StatusOK || recorder.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("watch response %d: status %d cache-control %q", i, recorder.Code, recorder.Header().Get("Cache-Control"))
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("watch endpoint was served %d times upstream, want 2", calls)
+	}
+	if _, ok := cache.get(upstream.URL + strings.TrimPrefix(path, "/api")); ok {
+		t.Fatal("watch response was added to the desktop API cache")
 	}
 }

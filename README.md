@@ -120,6 +120,21 @@ Each device signs in once. My List syncs a few seconds after a change, and watch
 minute while you watch. Other devices pick up changes when they're opened. Data is stored with
 Firebase, and each account can only read its own data.
 
+## Playback backend
+
+The catalog is loaded directly from AniList. Episode lists and stream links come from the
+self-hosted Anivexa API in [`anivexa-api/`](anivexa-api/README.md); KintounTV does not provide a
+hosted playback backend. Start the API locally with `cd anivexa-api`, `npm install`, then `npm start`.
+Run the app from a second terminal at the repository root. Windows and the web server default to
+`http://localhost:4000/`; set `ANIVEXA_API_BASE` in the process environment before starting
+KintounTV if your API runs elsewhere. Android currently has its API base in `LocalServer.java`, so
+change it to a URL reachable from the phone and rebuild the APK.
+
+The Windows and web player offer three HLS-capable providers per audio track: AniZone, AniHQ and
+Ani.pm for subtitles; Ani.pm, AniKoto and KickAssAnime for dubs. Availability varies by title and
+upstream conditions. See [the playback architecture](docs/ARCHITECTURE.md#playback) for the lookup,
+fallback and relay flow.
+
 ## Build from source
 
 Requirements: [Node.js](https://nodejs.org) 20+ and [Go](https://go.dev) 1.24+ for Windows; the
@@ -154,8 +169,8 @@ docs/           architecture notes and screenshots
 server.mjs      Node server for the web app (static files + /api + streaming)
 ```
 
-How it works, including the catalog API, the streaming chain and intro-skip matching, is described in
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+How it works, including the current catalog, playback backend and intro-skip matching, is described
+in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Disclaimer
 

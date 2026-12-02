@@ -3,6 +3,15 @@
 All notable changes to KintounTV. Versions follow [Semantic Versioning](https://semver.org);
 `npm run release` publishes the section matching the version in `package.json`.
 
+## Unreleased
+
+- **Playback uses tested HLS sources:** the Windows/web player offers AniZone, AniHQ and Ani.pm for
+  subtitles, and Ani.pm, AniKoto and KickAssAnime for dubs. Other provider routes remain available
+  in the API but are no longer offered by this player.
+- **Playback relay fixes:** preserve provider referers, decode keyed HLS playlists and unwrap
+  FlixCloud image-wrapped segments. Signed watch responses are not cached, avoiding stale
+  stream URLs during source selection and fallback.
+
 ## 1.6.0 — 2026-12-02
 
 - **Continue Watching works again** and loads quickly, showing the right episode for each title.

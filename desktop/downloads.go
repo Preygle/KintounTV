@@ -425,12 +425,12 @@ func (d *downloader) resolve(ctx context.Context, j *download, height int) ([]se
 			continue
 		}
 		tried[s.ID] = true
-		link, referer, err := d.streams.link(ctx, j.PostID, s.ID)
+		link, referer, playlistKey, err := d.streams.link(ctx, j.PostID, s.ID)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		segs, h, err := pickRendition(ctx, link, referer, j.Quality, height)
+		segs, h, err := pickRendition(ctx, link, referer, playlistKey, j.Quality, height)
 		if err != nil {
 			lastErr = err
 			continue
@@ -442,9 +442,9 @@ func (d *downloader) resolve(ctx context.Context, j *download, height int) ([]se
 
 var resolutionAttr = regexp.MustCompile(`RESOLUTION=\d+x(\d+)`)
 
-func pickRendition(ctx context.Context, master, referer string, quality, exact int) ([]segment, int, error) {
+func pickRendition(ctx context.Context, master, referer, playlistKey string, quality, exact int) ([]segment, int, error) {
 	base, _ := url.Parse(master)
-	lines, err := fetchPlaylist(ctx, master, referer)
+	lines, err := fetchPlaylist(ctx, master, referer, playlistKey)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -477,7 +477,7 @@ func pickRendition(ctx context.Context, master, referer string, quality, exact i
 		}
 	}
 	media, _ := url.Parse(pick.uri)
-	lines, err = fetchPlaylist(ctx, pick.uri, referer)
+	lines, err = fetchPlaylist(ctx, pick.uri, referer, playlistKey)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -510,7 +510,7 @@ func parseMedia(base *url.URL, lines []string, referer string) ([]segment, error
 	return segs, nil
 }
 
-func fetchPlaylist(ctx context.Context, target, referer string) ([]string, error) {
+func fetchPlaylist(ctx context.Context, target, referer, playlistKey string) ([]string, error) {
 	headers := map[string]string{"User-Agent": browserUA}
 	if referer != "" {
 		headers["Referer"] = referer
@@ -518,6 +518,10 @@ func fetchPlaylist(ctx context.Context, target, referer string) ([]string, error
 	data, err := fetchBytes(ctx, target, headers)
 	if err != nil {
 		return nil, fmt.Errorf("could not load the video playlist: %w", err)
+	}
+	data, err = decodePlaylist(data, playlistKey)
+	if err != nil {
+		return nil, fmt.Errorf("could not decode the video playlist: %w", err)
 	}
 	var lines []string
 	sc := bufio.NewScanner(strings.NewReader(string(data)))
@@ -562,6 +566,9 @@ func fetchSegment(ctx context.Context, target, referer string) ([]byte, error) {
 			}
 			idle.Reset(segmentIdle)
 			body, err := io.ReadAll(io.LimitReader(idleReader{res.Body, idle}, maxSegment))
+			if err == nil {
+				body, _ = unwrapFlixImageSegment(body)
+			}
 			if err == nil && (len(body) < 188 || body[0] != 0x47) {
 				err = errors.New("not a video segment")
 			}

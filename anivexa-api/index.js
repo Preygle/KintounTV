@@ -18,15 +18,21 @@ import { getEpisodesResponse, getFilteredEpisodesResponse } from "./core/episode
 import { resolveProviders }         from "./core/episode-strategy.js";
 import { getAsync, setAsync, isFresh, mapTTL, WATCH_TTL, _CACHE_ENABLED } from "./core/smartcache.js";
 
-function json(data, status = 200) {
+function json(data, status = 200, cacheControl = "public, max-age=300") {
   return new Response(JSON.stringify(data, null, 2), {
     status,
     headers: {
       "Content-Type": "application/json",
       "Access-Control-Allow-Origin": "*",
-      "Cache-Control": "public, max-age=300",
+      "Cache-Control": cacheControl,
     },
   });
+}
+
+function noStore(response) {
+  const headers = new Headers(response.headers);
+  headers.set("Cache-Control", "no-store");
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
 function rewriteRequest(request, newPath) {
@@ -40,13 +46,13 @@ const SIGNED_STREAM_WATCH_TTL = 60_000;
 
 async function cachedWatch(cacheKey, handlerFn, ttl = WATCH_TTL) {
   const entry = await getAsync(cacheKey);
-  if (entry && isFresh(entry)) return json(entry.data);
+  if (entry && isFresh(entry)) return json(entry.data, 200, "no-store");
 
   if (watchInflight.has(cacheKey)) {
     await watchInflight.get(cacheKey).catch(() => {});
     const warm = await getAsync(cacheKey);
-    if (warm && isFresh(warm)) return json(warm.data);
-    return handlerFn();
+    if (warm && isFresh(warm)) return json(warm.data, 200, "no-store");
+    return noStore(await handlerFn());
   }
 
   const promise = (async () => {
@@ -57,7 +63,7 @@ async function cachedWatch(cacheKey, handlerFn, ttl = WATCH_TTL) {
         await setAsync(cacheKey, data, ttl);
       } catch {}
     }
-    return response;
+    return noStore(response);
   })();
 
   watchInflight.set(cacheKey, promise);

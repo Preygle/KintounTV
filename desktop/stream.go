@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,27 @@ const (
 	browserUA   = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 	maxPlaylist = 8 << 20
 )
+
+var flixImageXORKey = []byte{157, 42, 241, 71, 179, 142, 92, 112, 166, 25, 228, 59, 216, 98, 15, 197}
+
+func unwrapFlixImageSegment(body []byte) ([]byte, bool) {
+	offset := 0
+	if len(body) > 12 && string(body[:4]) == "RIFF" && string(body[8:12]) == "WEBP" {
+		offset = 12
+	} else if len(body) > 8 && string(body[:8]) == "\x89PNG\r\n\x1a\n" {
+		offset = 8
+	}
+	if offset == 0 {
+		return body, false
+	}
+	media := append([]byte(nil), body[offset:]...)
+	if len(media) > 0 && media[0] != 'G' {
+		for i := range media {
+			media[i] ^= flixImageXORKey[i%len(flixImageXORKey)]
+		}
+	}
+	return media, true
+}
 
 var streamClient = &http.Client{Transport: &http.Transport{
 	Proxy:                 http.ProxyFromEnvironment,
@@ -81,13 +103,15 @@ func badRequest(field string) error {
 	return &httpError{http.StatusBadRequest, "invalid " + field}
 }
 
-// Anivexa episode entries, mirroring src/api.ts's watchApi — kept in sync with its curated
-// provider list, since downloads use the same source data but are resolved server-side (the
-// client's own watchApi.servers()/source() aren't reachable from this Go process).
-var anivexaProviders = []string{"reanime", "aniwaves", "kaa", "anipm", "anikoto", "animegg"}
+// Keep in sync with src/api.ts. Order is the tested preference per language; the downloader
+// walks this combined list and selects the matching audio track.
+var anivexaProviders = []string{"anizone", "anihq", "anipm", "anikoto", "kaa"}
+var anivexaProvidersByAudio = map[string][]string{
+	"sub": {"anizone", "anihq", "anipm"},
+	"dub": {"anipm", "anikoto", "kaa"},
+}
 var anivexaProviderLabels = map[string]string{
-	"reanime": "ReAnime", "aniwaves": "AniWaves", "kaa": "KickAssAnime",
-	"anipm": "Ani.pm", "anikoto": "AniKoto", "animegg": "AnimeGG",
+	"anizone": "AniZone", "anihq": "AniHQ", "anipm": "Ani.pm", "anikoto": "AniKoto", "kaa": "KickAssAnime",
 }
 
 type anivexaEpisode struct {
@@ -150,24 +174,26 @@ func (s *streamService) listServers(ctx context.Context, postID, episodeID strin
 	list := struct {
 		List []srv `json:"list"`
 	}{}
-	for provider, data := range payload {
-		label := anivexaProviderLabels[provider]
-		if label == "" {
-			label = provider
-		}
-		for _, pair := range []struct {
-			eps  []anivexaEpisode
-			lang string
-		}{{data.Episodes.Sub, "sub"}, {data.Episodes.Dub, "dub"}} {
-			for _, ep := range pair.eps {
-				if ep.Number != num || ep.ID == "" {
-					continue
+	for _, lang := range []string{"sub", "dub"} {
+		for _, provider := range anivexaProvidersByAudio[lang] {
+			data, exists := payload[provider]
+			if !exists {
+				continue
+			}
+			label := anivexaProviderLabels[provider]
+			if label == "" {
+				label = provider
+			}
+			episodes := data.Episodes.Sub
+			audio := "Sub"
+			if lang == "dub" {
+				episodes = data.Episodes.Dub
+				audio = "Dub"
+			}
+			for _, ep := range episodes {
+				if ep.Number == num && ep.ID != "" {
+					list.List = append(list.List, srv{ID: ep.ID, Lang: lang, Name: label + " (" + audio + ")"})
 				}
-				audio := "Sub"
-				if pair.lang == "dub" {
-					audio = "Dub"
-				}
-				list.List = append(list.List, srv{ID: ep.ID, Lang: pair.lang, Name: label + " (" + audio + ")"})
 			}
 		}
 	}
@@ -176,48 +202,110 @@ func (s *streamService) listServers(ctx context.Context, postID, episodeID strin
 
 // link resolves a server id (the Anivexa watch path from listServers) to a playable URL and the
 // Referer it needs — Anivexa reports this per-stream since it varies by source site.
-func (s *streamService) link(ctx context.Context, postID, serverID string) (string, string, error) {
+func (s *streamService) link(ctx context.Context, postID, serverID string) (string, string, string, error) {
 	if !idPattern.MatchString(serverID) && !regexp.MustCompile(`^[A-Za-z0-9_./-]{1,256}$`).MatchString(serverID) {
-		return "", "", badRequest("server")
+		return "", "", "", badRequest("server")
 	}
 	target := upstreamBase + serverID
 	data, err := fetchBytes(ctx, target, map[string]string{"Accept": "application/json"})
 	if err != nil {
-		return "", "", fmt.Errorf("could not load source: %w", err)
+		return "", "", "", fmt.Errorf("could not load source: %w", err)
 	}
 	var watch struct {
 		Streams []struct {
-			URL      string `json:"url"`
-			Referer  string `json:"referer"`
-			IsActive bool   `json:"isActive"`
+			URL         string            `json:"url"`
+			Type        string            `json:"type"`
+			Server      string            `json:"server"`
+			Referer     string            `json:"referer"`
+			Headers     map[string]string `json:"headers"`
+			PlaylistKey string            `json:"playlist_key"`
+			Key         string            `json:"key"`
+			IsActive    bool              `json:"isActive"`
+			Priority    int               `json:"priority"`
 		} `json:"streams"`
 	}
 	if json.Unmarshal(data, &watch) != nil || len(watch.Streams) == 0 {
-		return "", "", errors.New("no source for that server")
+		return "", "", "", errors.New("no source for that server")
 	}
-	pick := watch.Streams[0]
+	var pick *struct {
+		URL         string            `json:"url"`
+		Type        string            `json:"type"`
+		Server      string            `json:"server"`
+		Referer     string            `json:"referer"`
+		Headers     map[string]string `json:"headers"`
+		PlaylistKey string            `json:"playlist_key"`
+		Key         string            `json:"key"`
+		IsActive    bool              `json:"isActive"`
+		Priority    int               `json:"priority"`
+	}
+	preferBeta := strings.HasPrefix(serverID, "watch/anipm/")
 	for _, st := range watch.Streams {
-		if st.IsActive {
-			pick = st
-			break
+		kind := strings.ToLower(st.Type)
+		isHLS := strings.Contains(kind, "hls") || strings.Contains(kind, "m3u8") || strings.Contains(kind, "mpegurl") || strings.Contains(strings.ToLower(st.URL), ".m3u8")
+		if !isHLS {
+			continue
+		}
+		betaPreferred := preferBeta && st.Server == "Beta" && (pick == nil || pick.Server != "Beta")
+		if pick == nil || betaPreferred || !preferBeta && (st.IsActive && !pick.IsActive || st.IsActive == pick.IsActive && st.Priority > pick.Priority) {
+			pick = &st
 		}
 	}
-	if pick.URL == "" {
-		return "", "", errors.New("no source for that server")
+	if pick == nil || pick.URL == "" {
+		return "", "", "", errors.New("no playable HLS source for that server")
 	}
-	return pick.URL, pick.Referer, nil
+	playlistKey := pick.PlaylistKey
+	if playlistKey == "" {
+		playlistKey = pick.Key
+	}
+	referer := pick.Referer
+	if referer == "" {
+		for name, value := range pick.Headers {
+			if strings.EqualFold(name, "Referer") {
+				referer = value
+				break
+			}
+		}
+	}
+	if referer == "" && strings.HasPrefix(serverID, "watch/reanime/") {
+		referer = "https://flixcloud.cc/"
+	}
+	return pick.URL, referer, playlistKey, nil
 }
 
 func (s *streamService) serve(rw http.ResponseWriter, r *http.Request) {
 	http.NotFound(rw, r)
 }
 
-func relayPath(target, referer string) string {
+func relayPath(target, referer, playlistKey string) string {
 	q := url.Values{"u": {target}}
 	if referer != "" {
 		q.Set("ref", referer)
 	}
+	if playlistKey != "" {
+		q.Set("pk", playlistKey)
+	}
 	return "/hls?" + q.Encode()
+}
+
+func decodePlaylist(body []byte, encodedKey string) ([]byte, error) {
+	if encodedKey == "" || strings.HasPrefix(strings.TrimSpace(string(body)), "#EXTM3U") {
+		return body, nil
+	}
+	key, err := base64.StdEncoding.DecodeString(encodedKey)
+	if err != nil || len(key) == 0 {
+		return nil, errors.New("invalid playlist key")
+	}
+	payload, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(body)))
+	if err != nil || len(payload) == 0 {
+		return nil, errors.New("invalid encoded playlist")
+	}
+	for i := range payload {
+		payload[i] ^= key[i%len(key)]
+	}
+	if !strings.HasPrefix(strings.TrimSpace(string(payload)), "#EXTM3U") {
+		return nil, errors.New("playlist key did not decode an HLS manifest")
+	}
+	return payload, nil
 }
 
 var uriAttr = regexp.MustCompile(`URI="([^"]+)"`)
@@ -247,6 +335,7 @@ func serveHLS(rw http.ResponseWriter, r *http.Request) {
 	// Anivexa reports each stream's real required Referer (e.g. the embed site, not the CDN
 	// host itself); fall back to the target's own origin when none was given.
 	referer := r.URL.Query().Get("ref")
+	playlistKey := r.URL.Query().Get("pk")
 	if referer == "" {
 		referer = target.Scheme + "://" + target.Host + "/"
 	}
@@ -269,6 +358,26 @@ func serveHLS(rw http.ResponseWriter, r *http.Request) {
 	contentType := res.Header.Get("Content-Type")
 	isPlaylist := strings.Contains(strings.ToLower(target.Path), ".m3u8") || strings.Contains(strings.ToLower(contentType), "mpegurl")
 	if !isPlaylist {
+		if strings.HasPrefix(strings.ToLower(contentType), "image/webp") || strings.HasPrefix(strings.ToLower(contentType), "image/png") || strings.HasSuffix(strings.ToLower(target.Path), ".webp") || strings.HasSuffix(strings.ToLower(target.Path), ".png") {
+			body, readErr := io.ReadAll(io.LimitReader(res.Body, 32<<20))
+			if readErr != nil {
+				http.Error(rw, "segment read failed", http.StatusBadGateway)
+				return
+			}
+			if media, ok := unwrapFlixImageSegment(body); ok {
+				rw.Header().Set("Content-Type", "video/mp2t")
+				rw.Header().Set("Content-Length", strconv.Itoa(len(media)))
+				rw.Header().Set("Cache-Control", "private, max-age=3600")
+				rw.WriteHeader(http.StatusOK)
+				rw.Write(media)
+				return
+			}
+			rw.Header().Set("Content-Type", "video/mp2t")
+			rw.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			rw.WriteHeader(res.StatusCode)
+			rw.Write(body)
+			return
+		}
 		if !strings.HasPrefix(contentType, "video/") && !strings.Contains(contentType, "mpegurl") {
 			contentType = "video/mp2t"
 		}
@@ -287,15 +396,25 @@ func serveHLS(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "playlist unavailable", http.StatusBadGateway)
 		return
 	}
+	body, err := io.ReadAll(io.LimitReader(res.Body, maxPlaylist))
+	if err != nil {
+		http.Error(rw, "playlist read failed", http.StatusBadGateway)
+		return
+	}
+	body, err = decodePlaylist(body, playlistKey)
+	if err != nil {
+		http.Error(rw, "playlist decode failed", http.StatusBadGateway)
+		return
+	}
 	var out strings.Builder
-	scanner := bufio.NewScanner(io.LimitReader(res.Body, maxPlaylist))
+	scanner := bufio.NewScanner(strings.NewReader(string(body)))
 	scanner.Buffer(make([]byte, 64<<10), 1<<20)
 	resolve := func(ref string) string {
 		u, err := target.Parse(strings.TrimSpace(ref))
 		if err != nil {
 			return ref
 		}
-		return relayPath(u.String(), referer)
+		return relayPath(u.String(), referer, playlistKey)
 	}
 	for scanner.Scan() {
 		line := scanner.Text()

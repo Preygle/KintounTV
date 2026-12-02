@@ -1,4 +1,8 @@
-# Streaming API change — why playback broke (Nov 2026)
+# Historical note: KYOTO Player API change (Nov 2026)
+
+> **Superseded.** This records the retired KYOTO Player integration and is not the current playback
+> design. KintounTV now gets episode and stream lookups from the self-hosted Anivexa API. See
+> [the current architecture](ARCHITECTURE.md#playback) before changing or debugging playback.
 
 This document explains how KintounTV's streaming used to work, what changed on the upstream side, and why the streaming part can no longer be fixed by reimplementing the upstream flow.
 

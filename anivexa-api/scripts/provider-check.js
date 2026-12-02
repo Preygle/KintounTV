@@ -23,6 +23,7 @@ function usage() {
     "Usage:",
     "  npm run test:providers",
     "  npm run test:providers -- --provider reanime",
+    "  npm run test:providers -- --provider reanime --audio dub",
     "  npm run test:providers -- --anime-id 16498",
     "  npm run test:providers -- --anime-id 16498 --provider reanime,anihq",
     "  npm run test:providers -- --origin http://localhost:4000",
@@ -30,6 +31,7 @@ function usage() {
     "Options:",
     "  --anime-id <id>       Override the configured sample ID for selected providers",
     "  --provider <names>    Comma-separated API provider names; repeatable",
+    "  --audio <mode>        Test sub, dub, or both (default: both)",
     "  --origin <url>        Running local API origin (default: http://localhost:4000)",
     "  --help                Show this help",
     "",
@@ -41,6 +43,7 @@ function usage() {
 function parseArguments(args) {
   let anilistId = null;
   let apiOrigin = DEFAULT_API_ORIGIN;
+  let audio = "both";
   let gotPositionalId = false;
   const requestedProviders = [];
   let help = false;
@@ -72,6 +75,11 @@ function parseArguments(args) {
       if (!apiOrigin) throw new Error("--origin requires a URL.");
       continue;
     }
+    if (option === "--audio") {
+      audio = inlineValue ?? args[++index];
+      if (!["sub", "dub", "both"].includes(audio)) throw new Error("--audio must be sub, dub, or both.");
+      continue;
+    }
     if (!arg.startsWith("-") && !gotPositionalId) {
       anilistId = arg;
       gotPositionalId = true;
@@ -93,7 +101,7 @@ function parseArguments(args) {
   } catch {
     throw new Error("--origin must be an HTTP(S) origin such as http://localhost:4000.");
   }
-  return { anilistId: anilistId === null ? null : String(anilistId), apiOrigin: origin, requestedProviders, help };
+  return { anilistId: anilistId === null ? null : String(anilistId), apiOrigin: origin, requestedProviders, audio, help };
 }
 
 function safeFailureDetail(message, status) {
@@ -207,7 +215,7 @@ function buildStreamHeaders(candidate, range) {
     if (/^(referer|origin|user-agent|accept)$/i.test(name) && typeof value === "string") headers[name] = value;
   }
   if (candidate.referer && !headers.Referer && !headers.referer) headers.Referer = candidate.referer;
-  if (range) headers.Range = "bytes=0-0";
+  if (range) headers.Range = "bytes=0-187";
   return { headers };
 }
 
@@ -299,14 +307,12 @@ function routeEpisodeNumber(episode, provider) {
   return String(value);
 }
 
-function chooseEpisode(providerResult, providerName) {
-  for (const audio of ["sub", "dub"]) {
-    const episodes = providerResult?.episodes?.[audio];
-    if (!Array.isArray(episodes)) continue;
-    for (const episode of episodes) {
-      const number = routeEpisodeNumber(episode, providerName);
-      if (number !== null) return { audio, number };
-    }
+function chooseEpisode(providerResult, providerName, audio) {
+  const episodes = providerResult?.episodes?.[audio];
+  if (!Array.isArray(episodes)) return null;
+  for (const episode of episodes) {
+    const number = routeEpisodeNumber(episode, providerName);
+    if (number !== null) return { audio, number };
   }
   return null;
 }
@@ -368,18 +374,94 @@ async function verifyStream(candidate) {
     manifestBody = raw.subarray(offset);
   }
 
+  let keyStatus = "not supplied";
   if (candidate.playlistKey) {
     try {
       const decoded = decodeFlixcloudManifest(manifestBody, candidate.playlistKey);
-      return { ok: true, detail: "HLS manifest is valid", keyStatus: decoded.keyStatus };
+      manifestBody = Buffer.from(decoded.manifest);
+      keyStatus = decoded.keyStatus;
     } catch (error) {
       return { ok: false, detail: safeFailureDetail(error.message), keyStatus: "playlist key failed" };
     }
   }
   const text = manifestBody.toString("utf8").trim();
-  return text.startsWith("#EXTM3U")
-    ? { ok: true, detail: candidate.wrappedFormat === "image-wrapped-hls" ? "image-wrapped HLS manifest is valid at its reported offset" : "HLS manifest is valid", keyStatus: candidate.wrappedFormat === "image-wrapped-hls" ? "image-wrapped offsets returned" : "not supplied" }
-    : { ok: false, detail: "response is not an HLS manifest" };
+  if (!text.startsWith("#EXTM3U")) return { ok: false, detail: "response is not an HLS manifest" };
+
+  let playlistUrl = response.url || candidate.url;
+  let playlistText = text;
+  const lines = text.split(/\r?\n/).map((line) => line.trim());
+  const variants = [];
+  for (let index = 0; index < lines.length - 1; index++) {
+    const match = lines[index].match(/^#EXT-X-STREAM-INF:.*?BANDWIDTH=(\d+)/i);
+    if (match && lines[index + 1] && !lines[index + 1].startsWith("#")) {
+      variants.push({ url: new URL(lines[index + 1], playlistUrl).href, bandwidth: Number(match[1]) });
+    }
+  }
+  if (variants.length) {
+    variants.sort((a, b) => a.bandwidth - b.bandwidth);
+    const child = await fetchPublic(variants[0].url, { headers: headerResult.headers });
+    if (!child.response.ok) {
+      await child.response.body?.cancel();
+      return { ok: false, detail: `variant playlist HTTP ${child.response.status}`, keyStatus };
+    }
+    const childRaw = await readBoundedBody(child.response);
+    let childBody = childRaw;
+    if (candidate.playlistKey) {
+      try { childBody = Buffer.from(decodeFlixcloudManifest(childRaw, candidate.playlistKey).manifest); }
+      catch (error) { return { ok: false, detail: safeFailureDetail(error.message), keyStatus: "playlist key failed" }; }
+    }
+    playlistUrl = child.url;
+    playlistText = childBody.toString("utf8").trim();
+    if (!playlistText.startsWith("#EXTM3U")) return { ok: false, detail: "variant response is not an HLS manifest", keyStatus };
+  }
+
+  const mediaLines = playlistText.split(/\r?\n/).map((line) => line.trim());
+  const aesLine = mediaLines.find((line) => line.startsWith("#EXT-X-KEY:") && /METHOD=AES-128/i.test(line));
+  let aesKeyReady = false;
+  if (aesLine) {
+    const keyUri = aesLine.match(/URI="([^"]+)"/i)?.[1];
+    if (keyUri) {
+      const keyResponse = await fetchPublic(new URL(keyUri, playlistUrl).href, { headers: headerResult.headers });
+      const keyBody = await readBoundedBody(keyResponse.response);
+      aesKeyReady = keyResponse.response.ok && keyBody.length === 16;
+      if (!aesKeyReady) return { ok: false, detail: "HLS AES-128 key could not be fetched", keyStatus };
+    }
+  }
+
+  const mapLine = mediaLines.find((line) => line.startsWith("#EXT-X-MAP:"));
+  if (mapLine) {
+    const mapUri = mapLine.match(/URI="([^"]+)"/i)?.[1];
+    if (mapUri) {
+      const init = await fetchPublic(new URL(mapUri, playlistUrl).href, { headers: headerResult.headers, method: "GET" });
+      const initType = init.response.headers.get("content-type") ?? "";
+      const initBody = await readBoundedBody(init.response);
+      if (!init.response.ok || /image\//i.test(initType) || initBody.length < 8) {
+        return { ok: false, detail: `unsupported HLS init segment (${initType || init.response.status})`, keyStatus };
+      }
+    }
+  }
+
+  const segmentRef = mediaLines.find((line) => line && !line.startsWith("#"));
+  if (!segmentRef) return { ok: false, detail: "media playlist has no segments", keyStatus };
+  const segment = await fetchPublic(new URL(segmentRef, playlistUrl).href, {
+    headers: { ...headerResult.headers, Range: "bytes=0-187" },
+  });
+  const segmentType = segment.response.headers.get("content-type") ?? "";
+  const first = await segment.response.body?.getReader();
+  const sample = first ? await first.read() : { value: null };
+  await first?.cancel();
+  const bytes = sample.value ?? new Uint8Array();
+  if (!segment.response.ok && segment.response.status !== 206) {
+    return { ok: false, detail: `first media segment HTTP ${segment.response.status}`, keyStatus };
+  }
+  if (!bytes.length) return { ok: false, detail: "first media segment was empty", keyStatus };
+  const wrappedOffset = candidate.wrappedFormat === "image-wrapped-hls" ? candidate.wrapperOffsets?.segment : 0;
+  const hasTsSync = bytes[wrappedOffset] === 0x47;
+  const isMp4 = /video\/mp4/i.test(segmentType) || /^(\x00\x00\x00\x18ftyp|\x00\x00\x00\x1cftyp)/.test(Buffer.from(bytes).toString("latin1"));
+  const unsupportedImage = /image\//i.test(segmentType) && !hasTsSync && !Number.isSafeInteger(wrappedOffset);
+  if (unsupportedImage) return { ok: false, detail: `image-wrapped media segment is not supported (${segmentType})`, keyStatus };
+  if (!hasTsSync && !isMp4 && !aesKeyReady) return { ok: false, detail: `first media segment is not TS/fMP4 (${segmentType || "unknown type"})`, keyStatus };
+  return { ok: true, detail: `HLS manifest and first media segment verified (${segmentType || "media"})`, keyStatus };
 }
 
 async function probeExtractor(candidate) {
@@ -430,7 +512,7 @@ function failedProviderRow(providerName, anilistId, detail) {
   };
 }
 
-async function testProvider(providerName, anilistId, catalogResult, apiOrigin) {
+async function testProvider(providerName, audio, anilistId, catalogResult, apiOrigin) {
   const providerData = catalogResult[providerName];
   const episodeCount = countEpisodes(providerData);
   const row = {
@@ -438,6 +520,7 @@ async function testProvider(providerName, anilistId, catalogResult, apiOrigin) {
     anilistId,
     catalog: "",
     episodeCount: episodeCount ?? 0,
+    audio,
     episode: "—",
     apiWatch: "skipped",
     watch: "skipped",
@@ -468,15 +551,15 @@ async function testProvider(providerName, anilistId, catalogResult, apiOrigin) {
     row.failed = true;
     return row;
   }
-  if (episodeCount === 0) {
-    row.catalog = "no title match";
-    row.detail = "no episodes for this AniList ID; watch test skipped";
+  if (row.episodeCount === 0) {
+    row.catalog = "no episodes";
+    row.detail = `no ${audio} episodes for this provider/title pair; watch test skipped`;
     row.skipped = true;
     return row;
   }
 
   row.catalog = "episodes found";
-  const selected = chooseEpisode(providerData, providerName);
+  const selected = chooseEpisode(providerData, providerName, audio);
   if (!selected) {
     row.watch = "failed";
     row.detail = "catalog has no episode number supported by the API watch route";
@@ -487,6 +570,7 @@ async function testProvider(providerName, anilistId, catalogResult, apiOrigin) {
 
   const watchPath = `/watch/${providerName}/${anilistId}/${selected.audio}/${providerName}-${encodeURIComponent(selected.number)}`;
   let watchPayload;
+  const watchStarted = Date.now();
   try {
     const { response, payload } = await fetchJson(apiOrigin, watchPath);
     watchPayload = payload;
@@ -520,6 +604,7 @@ async function testProvider(providerName, anilistId, catalogResult, apiOrigin) {
     return row;
   }
   row.apiWatch = "HTTP 200";
+  row.watchMs = Date.now() - watchStarted;
 
   const candidates = collectCandidates(watchPayload);
   const embedCandidates = candidates.filter((item) => item.isEmbed);
@@ -551,9 +636,11 @@ async function testProvider(providerName, anilistId, catalogResult, apiOrigin) {
     .filter((item) => ["hls", "dash", "file"].includes(item.type))
     .slice(0, MAX_STREAM_PROBES_PER_PROVIDER);
   for (const stream of streamCandidates) {
+    const probeStarted = Date.now();
     const result = await verifyStream(stream).catch((error) => ({ ok: false, detail: safeFailureDetail(error.message) }));
     if (result.ok) {
       verifiedStream = result;
+      row.probeMs = Date.now() - probeStarted;
       if (result.keyStatus && result.keyStatus !== "not supplied") row.keyStatus = result.keyStatus;
       break;
     }
@@ -618,13 +705,13 @@ function printReport(apiOrigin, rows, suppressedLogs) {
   console.log(`Anivexa local provider/extractor test — API ${apiOrigin}`);
   console.log(`Providers tested: ${rows.length} | Provider log lines suppressed: ${suppressedLogs}`);
   console.log("");
-  console.log(`${pad("Provider", 14)} ${pad("AniList ID", 11)} ${pad("Catalog", 18)} ${pad("Episodes", 9)} ${pad("Episode", 13)} ${pad("Watch API", 12)} ${pad("Playback", 16)} ${pad("Streams", 9)} ${pad("Extractors", 30)} Playlist key`);
-  console.log("-".repeat(152));
+  console.log(`${pad("Provider", 14)} ${pad("Audio", 6)} ${pad("AniList ID", 11)} ${pad("Catalog", 18)} ${pad("Episodes", 9)} ${pad("Episode", 13)} ${pad("Watch API", 12)} ${pad("Playback", 16)} ${pad("Watch ms", 9)} ${pad("Probe ms", 9)} ${pad("Streams", 9)} ${pad("Extractors", 30)} Playlist key`);
+  console.log("-".repeat(184));
   for (const row of rows) {
     const extractors = row.extractors.length
       ? row.extractors.map((item) => `${item.name}:${item.ok ? "ok" : "FAIL"}`).join(",")
       : "—";
-    console.log(`${pad(row.provider, 14)} ${pad(row.anilistId, 11)} ${pad(row.catalog, 18)} ${pad(row.episodeCount, 9)} ${pad(row.episode, 13)} ${pad(row.apiWatch, 12)} ${pad(row.watch, 16)} ${pad(row.streams, 9)} ${pad(extractors, 30)} ${row.keyStatus}`);
+    console.log(`${pad(row.provider, 14)} ${pad(row.audio ?? "—", 6)} ${pad(row.anilistId, 11)} ${pad(row.catalog, 18)} ${pad(row.episodeCount, 9)} ${pad(row.episode, 13)} ${pad(row.apiWatch, 12)} ${pad(row.watch, 16)} ${pad(row.watchMs ?? "—", 9)} ${pad(row.probeMs ?? "—", 9)} ${pad(row.streams, 9)} ${pad(extractors, 30)} ${row.keyStatus}`);
     for (const extractor of row.extractors.filter((item) => !item.ok)) {
       console.log(`  EXTRACTOR FAIL (${extractor.name}): ${extractor.detail}`);
     }
@@ -668,22 +755,23 @@ async function main() {
 
   let rows;
   try {
-    rows = await mapLimit(selectedProviders, 2, async (providerName) => {
+    const groupedRows = await mapLimit(selectedProviders, 2, async (providerName) => {
       const configuredCase = PROVIDER_CASES[providerName];
       const configuredId = String(configuredCase?.anilistId ?? "");
       const anilistId = options.anilistId ?? configuredId;
       if (!/^\d+$/.test(anilistId) || Number(anilistId) < 1) {
-        return failedProviderRow(providerName, anilistId || "—", "provider case has no valid AniList ID");
+        return (options.audio === "both" ? ["sub", "dub"] : [options.audio]).map((audio) => ({ ...failedProviderRow(providerName, anilistId || "—", "provider case has no valid AniList ID"), audio }));
       }
       const catalogPath = `/episodes/${encodeURIComponent(providerName)}/${anilistId}?map=false`;
       try {
         const { response, payload } = await fetchJson(options.apiOrigin, catalogPath);
-        if (!response.ok) return failedProviderRow(providerName, anilistId, `catalog HTTP ${response.status}`);
-        return testProvider(providerName, anilistId, payload, options.apiOrigin);
+        if (!response.ok) return (options.audio === "both" ? ["sub", "dub"] : [options.audio]).map((audio) => ({ ...failedProviderRow(providerName, anilistId, `catalog HTTP ${response.status}`), audio }));
+        return Promise.all((options.audio === "both" ? ["sub", "dub"] : [options.audio]).map((audio) => testProvider(providerName, audio, anilistId, payload, options.apiOrigin)));
       } catch (error) {
-        return failedProviderRow(providerName, anilistId, safeFailureDetail(error.message));
+        return (options.audio === "both" ? ["sub", "dub"] : [options.audio]).map((audio) => ({ ...failedProviderRow(providerName, anilistId, safeFailureDetail(error.message)), audio }));
       }
     });
+    rows = groupedRows.flat();
   } finally {
     console.log = originalLog;
     console.error = originalError;
