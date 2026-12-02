@@ -19,6 +19,7 @@ interface List {
 
 const LIST_TTL = 30 * 60000;
 const PARALLEL = 6;
+const LEGACY_CATEGORY_PAGE_SIZE = 30;
 const lists = new Map<string, List>();
 const inFlight = new Map<string, Promise<void>>();
 
@@ -62,8 +63,10 @@ function fetchPage(id: string, n: number): Promise<void> {
     p = api
       .category(id, n)
       .then((posts) => {
-        if (posts.length) list.pages.set(n, posts);
-        else list.end = Math.min(list.end ?? n, n);
+        if (posts.length) {
+          list.pages.set(n, posts);
+          if (posts.length < LEGACY_CATEGORY_PAGE_SIZE) list.end = Math.min(list.end ?? n + 1, n + 1);
+        } else list.end = Math.min(list.end ?? n, n);
       })
       .finally(() => inFlight.delete(key));
     inFlight.set(key, p);

@@ -10,6 +10,8 @@ import { applyCors, handlePreflight } from "./core/cors.js";
 
 const PORT  = Number(process.env.PORT) || 4000;
 const BASE  = process.env.BASE_PATH ?? "";
+const SOCKET_PATH = process.env.ANIVEXA_SOCKET?.trim() ?? "";
+const HOST = process.env.ANIVEXA_HOST?.trim() || "0.0.0.0";
 const API_VERSION = "2.3";
 const __dir = dirname(fileURLToPath(import.meta.url));
 
@@ -67,6 +69,14 @@ const server = http.createServer(async (req, res) => {
   if (handlePreflight(req, res)) return;
 
   const pathname = req.url.split("?")[0];
+  if (req.method === "GET" && pathname === "/_mobile/health") {
+    const body = Buffer.from(JSON.stringify({ ok: true, apiVersion: API_VERSION, node: process.versions.node }), "utf8");
+    res.statusCode = 200;
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Content-Length", String(body.length));
+    return res.end(body);
+  }
   const staticEntry = STATIC[pathname];
 
   if (req.method === "GET" && staticEntry) {
@@ -94,6 +104,7 @@ const server = http.createServer(async (req, res) => {
     }
     applyCors(req, res); // re-assert: worker headers must not override CORS policy
     applyCompression(res, out);
+    res.setHeader("Content-Length", String(out.body.length));
     res.end(out.body);
   } catch (err) {
     console.error("Unhandled error:", err);
@@ -112,6 +123,7 @@ try {
   process.exit(1);
 }
 
-server.listen(PORT, () => {
-  console.log(`Anivexa dev server → http://localhost:${PORT}`);
-});
+const onListening = () => {
+  console.log(SOCKET_PATH ? `Anivexa embedded server → ${SOCKET_PATH}` : `Anivexa dev server → http://${HOST}:${PORT}`);
+};
+server.listen(SOCKET_PATH || PORT, SOCKET_PATH ? onListening : HOST, SOCKET_PATH ? undefined : onListening);

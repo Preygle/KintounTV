@@ -60,7 +60,7 @@ func TestDownloadRenewsExpiredLink(t *testing.T) {
 		}
 		return segs, 360, nil
 	}
-	d.add("100", "Show", "", "sub", 360, []addEpisode{{ID: "5", Number: "1"}})
+	d.add("100", "", "Show", "", "sub", 360, []addEpisode{{ID: "5", Number: "1"}})
 	j := waitFor(t, d, downloadID("100", "5", "sub"), 30*time.Second)
 	if j.Status != "done" || j.Done != 7 || j.Height != 360 {
 		t.Fatalf("got %+v", j)

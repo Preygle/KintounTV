@@ -45,7 +45,8 @@ cross-device sync.**
 - **Continue Watching and History.** Pick up where you left off, with history grouped by day.
 - **Sync across devices.** Sign in with a username and password once, and My List and history follow
   you between Windows and Android.
-- **Light.** The Windows app is 7.5 MB and starts instantly; the Android app is 0.2 MB.
+- **Self-hosted playback on Android.** The APK bundles Anivexa and its Node runtime, so playback
+  needs no separately hosted backend. The APK is larger because it includes the streaming engine.
 
 ## Screenshots
 
@@ -123,30 +124,37 @@ Firebase, and each account can only read its own data.
 ## Playback backend
 
 Browsing, search, title details and the image-led genre guide use the original AniLab catalog API.
-Anivexa is used only for episode lists and stream links. KintounTV does not provide a hosted
-playback backend. Start the API locally with `cd anivexa-api`, `npm install`, then `npm start`.
-Run the app from a second terminal at the repository root. Windows and the web server default to
-`http://localhost:4000/`; set `ANIVEXA_API_BASE` in the process environment before starting
+Anivexa is used only for episode lists and stream links. The Android APK bundles Anivexa and a
+Node.js 24 mobile runtime; it starts the backend inside the app and connects over a private Unix
+socket. Android does not need a separate playback server. It still needs internet access to reach
+the catalog, AniList and the streaming providers.
+
+Windows and web development builds run the Anivexa server separately. Start it with `cd
+anivexa-api`, `npm install`, then `npm start`. Run KintounTV from a second terminal at the repository
+root. Those builds default to `http://localhost:4000/`; set `ANIVEXA_API_BASE` before starting
 KintounTV if your API runs elsewhere. To point catalog traffic at another compatible AniLab API,
-set `ANILAB_API_BASE` (default `https://anilab2.amdapi.click/api/`). Android's two API bases are
-constants in `LocalServer.java`; set the playback base to an address reachable from the phone and
-rebuild the APK.
+set `ANILAB_API_BASE` (default `https://anilab2.amdapi.click/api/`).
 
 Legacy catalog IDs are matched to AniList IDs only when playback is requested, then cached on the
 device. A missing or ambiguous match does not prevent the catalog title from opening. If episode
 metadata is available, the app can still show the episode numbers and reports clearly when Anivexa
 has no sources for them. Titles found by AniList search but absent from the legacy catalog are
-searchable; regular genre browsing stays on the legacy API to avoid extra catalog requests.
+searchable. Genre browsing keeps the legacy catalogue and image-led guide; **Show more** optionally
+adds AniList results for one selected genre and filters titles already in the legacy results.
 
-The Windows and web player offer three HLS-capable providers per audio track: AniZone, AniHQ and
-Ani.pm for subtitles; Ani.pm, AniKoto and KickAssAnime for dubs. Availability varies by title and
-upstream conditions. See [the playback architecture](docs/ARCHITECTURE.md#playback) for the lookup,
-fallback and relay flow.
+The player ranks all 14 Anivexa providers separately for subtitles and dubs, then shows up to the
+three highest-ranked services that list the selected episode. This can provide up to six choices
+per episode, with each service's overall rank shown. Direct MP4/WebM sources are supported alongside
+HLS; embed-only and DASH responses are skipped. Provider availability changes by title and upstream
+conditions. See [the playback architecture](docs/ARCHITECTURE.md#playback) and the
+[live provider audit](docs/STREAMING-AUDIT.md) for ranking, fallback, and relay behavior.
 
 ## Build from source
 
 Requirements: [Node.js](https://nodejs.org) 20+ and [Go](https://go.dev) 1.24+ for Windows; the
-Android SDK (`platforms;android-35`, `build-tools;35.0.0`) and JDK 17+ for Android.
+Android SDK (`platforms;android-35`, `build-tools;35.0.0`) and JDK 17+ for Android. The first
+Android build downloads pinned Node Mobile, JNA and C++ runtime artifacts, verifies their SHA-256
+hashes and includes them in the APK; it does not need a separately deployed API server.
 
 ```sh
 npm install

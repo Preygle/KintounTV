@@ -11,6 +11,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.File;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -28,27 +29,43 @@ import java.util.regex.Pattern;
  */
 final class LocalServer implements Downloads.Resolver {
     private static final String CATALOG_API_BASE = "https://anilab2.amdapi.click/api/";
-    // There is no hosted public Anivexa instance; this address must be reachable from the phone.
-    private static final String ANIVEXA_API_BASE = "http://localhost:4000/";
     static final String BROWSER_UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36";
     static final Pattern ID = Pattern.compile("^[A-Za-z0-9_./-]{1,128}$");
     private static final Pattern URI_ATTR = Pattern.compile("URI=\"([^\"]+)\"");
     private static final byte[] FLIX_IMAGE_XOR_KEY = new byte[]{(byte) 157, 42, (byte) 241, 71, (byte) 179, (byte) 142, 92, 112, (byte) 166, 25, (byte) 228, 59, (byte) 216, 98, 15, (byte) 197};
     private static final long API_TTL = 3 * 60_000;
 
-    // Same curated providers as src/api.ts's watchApi (PROVIDER_LABELS) — keep both in sync.
+    // Keep provider names and ranks in sync with src/api.ts's playback table.
     private static final Map<String, String> PROVIDER_LABELS = new LinkedHashMap<>();
+    private static final String[] SUB_PROVIDER_RANKING = new String[]{
+            "mmani", "anipm", "anikoto", "animeheaven", "anihq", "animegg", "reanime", "kaa",
+            "animenosub", "aniwaves", "animeonsen", "pahenime", "anizone", "animedunya"
+    };
+    private static final String[] DUB_PROVIDER_RANKING = new String[]{
+            "anipm", "anikoto", "animegg", "reanime", "kaa", "aniwaves", "animenosub", "anihq",
+            "animeonsen", "pahenime", "anizone", "animedunya", "animeheaven", "mmani"
+    };
     static {
-        PROVIDER_LABELS.put("anizone", "AniZone");
         PROVIDER_LABELS.put("anihq", "AniHQ");
-        PROVIDER_LABELS.put("anipm", "Ani.pm");
+        PROVIDER_LABELS.put("reanime", "Reanime");
         PROVIDER_LABELS.put("anikoto", "AniKoto");
+        PROVIDER_LABELS.put("animegg", "AnimeGG");
+        PROVIDER_LABELS.put("animenosub", "AnimeNoSub");
+        PROVIDER_LABELS.put("anizone", "AniZone");
+        PROVIDER_LABELS.put("aniwaves", "AniWaves");
+        PROVIDER_LABELS.put("pahenime", "Pahenime");
         PROVIDER_LABELS.put("kaa", "KickAssAnime");
+        PROVIDER_LABELS.put("animedunya", "AnimeDunya");
+        PROVIDER_LABELS.put("animeonsen", "AnimeOnsen");
+        PROVIDER_LABELS.put("anipm", "Ani.pm");
+        PROVIDER_LABELS.put("animeheaven", "AnimeHeaven");
+        PROVIDER_LABELS.put("mmani", "MMani");
     }
 
     private final AssetManager assets;
     private final Downloads downloads;
     private final Updater updater;
+    private final File anivexaSocket;
     private final Map<String, Cached> cache = new LinkedHashMap<String, Cached>(64, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, Cached> eldest) {
@@ -56,10 +73,11 @@ final class LocalServer implements Downloads.Resolver {
         }
     };
 
-    LocalServer(AssetManager assets, Downloads downloads, Updater updater) {
+    LocalServer(AssetManager assets, Downloads downloads, Updater updater, File anivexaSocket) {
         this.assets = assets;
         this.downloads = downloads;
         this.updater = updater;
+        this.anivexaSocket = anivexaSocket;
         downloads.setResolver(this);
     }
 
@@ -118,7 +136,8 @@ final class LocalServer implements Downloads.Resolver {
         }
 
         String query = url.getEncodedQuery();
-        String target = (playback ? ANIVEXA_API_BASE : CATALOG_API_BASE) + endpoint + (query == null ? "" : "?" + query);
+        String requestPath = "/" + endpoint + (query == null ? "" : "?" + query);
+        String target = playback ? "anivexa+unix://" + requestPath : CATALOG_API_BASE + endpoint + (query == null ? "" : "?" + query);
         String upstreamMethod = method;
         byte[] body = null;
         if (!playback && endpoint.equals("list") && "GET".equals(method)) {
@@ -150,6 +169,15 @@ final class LocalServer implements Downloads.Resolver {
             h.put("app-version", "105");
             h.put("os-id", "");
         }
+        if (playback) {
+            AnivexaBridge.Response response = AnivexaBridge.request(anivexaSocket, upstreamMethod, requestPath);
+            if (response.status == 200 && "GET".equals(upstreamMethod) && !signedLookup) {
+                synchronized (cache) {
+                    cache.put(target, new Cached(response.body, response.contentType));
+                }
+            }
+            return bytes(response.status, response.contentType, response.body);
+        }
         HttpURLConnection conn = Net.open(upstreamMethod, target, h, body);
         try {
             byte[] data = Net.readAll(conn);
@@ -178,21 +206,26 @@ final class LocalServer implements Downloads.Resolver {
         }
         JSONObject payload = fetchEpisodes(postId);
         JSONArray list = new JSONArray();
-        for (Map.Entry<String, String> provider : PROVIDER_LABELS.entrySet()) {
-            JSONObject data = payload.optJSONObject(provider.getKey());
-            JSONObject episodes = data == null ? null : data.optJSONObject("episodes");
-            if (episodes == null) continue;
-            for (String audio : new String[]{"sub", "dub"}) {
-                JSONArray eps = episodes.optJSONArray(audio);
+        for (String audio : new String[]{"sub", "dub"}) {
+            String[] ranking = audio.equals("sub") ? SUB_PROVIDER_RANKING : DUB_PROVIDER_RANKING;
+            int shown = 0;
+            for (int rank = 0; rank < ranking.length; rank++) {
+                String provider = ranking[rank];
+                JSONObject data = payload.optJSONObject(provider);
+                JSONObject episodes = data == null ? null : data.optJSONObject("episodes");
+                JSONArray eps = episodes == null ? null : episodes.optJSONArray(audio);
                 if (eps == null) continue;
                 for (int i = 0; i < eps.length(); i++) {
                     JSONObject ep = eps.optJSONObject(i);
                     if (ep == null || ep.optInt("number", Integer.MIN_VALUE) != num) continue;
                     String id = ep.optString("id");
                     if (id.isEmpty()) continue;
-                    String label = provider.getValue() + (audio.equals("dub") ? " (Dub)" : " (Sub)");
+                    String label = "#" + (rank + 1) + " " + PROVIDER_LABELS.get(provider) + (audio.equals("dub") ? " (Dub)" : " (Sub)");
                     list.put(new JSONObject().put("id", id).put("lang", audio).put("name", label));
+                    shown++;
+                    break;
                 }
+                if (shown == 3) break;
             }
         }
         return new JSONObject().put("list", list).toString();
@@ -201,44 +234,31 @@ final class LocalServer implements Downloads.Resolver {
     @Override
     public String[] link(String postId, String serverId) throws Exception {
         if (!ID.matcher(serverId).matches()) throw new HttpError(400, "invalid server");
-        String target = ANIVEXA_API_BASE + serverId;
-        Map<String, String> h = new HashMap<>();
-        h.put("Accept", "application/json");
-        HttpURLConnection c = Net.open("GET", target, h, null);
-        try {
-            if (c.getResponseCode() != 200) throw new HttpError(502, "could not load source: HTTP " + c.getResponseCode());
-            JSONObject watch = new JSONObject(Net.readString(c));
-            JSONArray streams = watch.optJSONArray("streams");
-            if (streams == null || streams.length() == 0) throw new HttpError(502, "no source for that server");
-            JSONObject pick = streams.getJSONObject(0);
-            for (int i = 0; i < streams.length(); i++) {
-                JSONObject s = streams.getJSONObject(i);
-                if (s.optBoolean("isActive")) {
-                    pick = s;
-                    break;
-                }
+        AnivexaBridge.Response response = AnivexaBridge.request(anivexaSocket, "GET", "/" + serverId);
+        if (response.status != 200) throw new HttpError(502, "could not load source: HTTP " + response.status);
+        JSONObject watch = new JSONObject(new String(response.body, StandardCharsets.UTF_8));
+        JSONArray streams = watch.optJSONArray("streams");
+        if (streams == null || streams.length() == 0) throw new HttpError(502, "no source for that server");
+        JSONObject pick = streams.getJSONObject(0);
+        for (int i = 0; i < streams.length(); i++) {
+            JSONObject s = streams.getJSONObject(i);
+            if (s.optBoolean("isActive")) {
+                pick = s;
+                break;
             }
-            String link = pick.optString("url");
-            if (link.isEmpty()) throw new HttpError(502, "no source for that server");
-            return new String[]{link, pick.optString("referer")};
-        } finally {
-            c.disconnect();
         }
+        String link = pick.optString("url");
+        if (link.isEmpty()) throw new HttpError(502, "no source for that server");
+        return new String[]{link, pick.optString("referer")};
     }
 
     private JSONObject fetchEpisodes(String postId) throws Exception {
         StringBuilder providers = new StringBuilder();
         for (String p : PROVIDER_LABELS.keySet()) providers.append(p).append('/');
-        String target = ANIVEXA_API_BASE + "episodes/" + providers + Uri.encode(postId) + "?map=false";
-        Map<String, String> h = new HashMap<>();
-        h.put("Accept", "application/json");
-        HttpURLConnection c = Net.open("GET", target, h, null);
-        try {
-            if (c.getResponseCode() != 200) throw new HttpError(502, "could not load episodes: HTTP " + c.getResponseCode());
-            return new JSONObject(Net.readString(c));
-        } finally {
-            c.disconnect();
-        }
+        String target = "/episodes/" + providers + Uri.encode(postId) + "?map=false";
+        AnivexaBridge.Response response = AnivexaBridge.request(anivexaSocket, "GET", target);
+        if (response.status != 200) throw new HttpError(502, "could not load episodes: HTTP " + response.status);
+        return new JSONObject(new String(response.body, StandardCharsets.UTF_8));
     }
 
     private static void checkId(String value, String field) throws HttpError {

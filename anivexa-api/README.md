@@ -59,7 +59,7 @@ npm start
 npm run test:providers
 ```
 
-The live test checks each provider's episode catalog and both SUB and DUB watch routes by default. It reports the watch API status separately from playback verification, follows HLS variants, checks playlist-key decoding when a FlixCloud key is returned, and probes a bounded initialization or first media segment. It also reports DASH and direct media URLs, but the KintounTV Windows/web player currently accepts HLS only. The live check runs against current upstream sites, so results can vary by title, region, network and time. It uses the configured AniList ID for each provider by default; pass another title, select providers or an audio track, or change the API origin:
+The live test checks each provider's episode catalog and both SUB and DUB watch routes by default. It reports the watch API status separately from playback verification, follows HLS variants, checks playlist-key decoding when a FlixCloud key is returned, and probes a bounded initialization or first media segment. It also reports DASH and direct media URLs. KintounTV ranks all 14 providers per audio track and shows up to three services that list the selected episode; its player accepts HLS and direct MP4/WebM, but not DASH or embed-only results. The live check runs against current upstream sites, so results can vary by title, region, network and time. It uses the configured AniList ID for each provider by default; pass another title, select providers or an audio track, or change the API origin:
 
 ```bash
 npm run test:providers -- --anime-id 113415
@@ -87,9 +87,9 @@ The report separates provider errors from titles with no matching episodes. A pr
 | AnimeHeaven | `animeheaven` |
 | MMani | `mmani` |
 
-KintounTV's Windows/web player currently keeps three HLS playback choices per track: **AniZone,
-AniHQ and Ani.pm** for SUB; **Ani.pm, AniKoto and Kickassanime** for DUB. The other providers above
-remain available from the API and live checker, but are not shown in that player's server list.
+KintounTV's player ranks all providers for SUB and DUB separately. For a selected episode it shows
+the first three ranked services that actually list that episode, up to three per track. The desktop
+and web builds connect to an Anivexa server; the Android APK embeds this API and its Node runtime.
 
 The shared extractor inventory and deterministic fixture coverage are:
 
@@ -250,6 +250,19 @@ The API does not expose a public ReAnime `/proxy` route. If you need direct cust
 
 ## Self-hosted
 
+### KintounTV Android
+
+KintounTV's Android APK packages this API's production source and dependencies with the Node.js 24
+mobile runtime. The app starts `mobile.js` on a background thread and serves the API through a
+Unix socket in its private files directory. Android users do not need to install Node.js or run a
+separate Anivexa server. The API still needs internet access to query AniList and the provider sites.
+
+The Android app build downloads pinned runtime archives, checks their SHA-256 hashes, and bundles
+them in the APK. `wreq-js`'s Android native binding is available for ARM64 devices; other ABIs can
+use the providers that do not require that browser-fingerprint binding.
+
+### Desktop and web development
+
 ```bash
 git clone https://github.com/walterwhite-69/Anivexa-API
 cd Anivexa-API
@@ -271,6 +284,7 @@ Copy `.env.example` to `.env` and fill in the values.
 | `UPSTASH_REDIS_REST_TOKEN` | — | From [upstash.com](https://upstash.com). Only used when `CACHE_ENABLED=true`. |
 | `DEFAULT_REDIS_TTL` | `900` | Seconds. Fallback expiry for Redis writes when a per-item TTL isn't computed. Most cache entries use their own smart TTLs based on anime status (finished/airing/etc.) — this is just the safety-net default. |
 | `PORT` | `4000` | Local dev server port (`server.js` only — ignored on Vercel/serverless). Change it if `4000` is already in use, then hit `http://localhost:PORT`. |
+| `ANIVEXA_SOCKET` | *(empty)* | Optional local Unix socket path for the embedded Android server. `mobile.js` sets this automatically; leave empty for normal TCP development and deployment. |
 | `COMPRESSION_ENABLED` | `true` | Compresses JSON/HTML/CSS/SVG responses with Brotli (falling back to gzip) when the client sends `Accept-Encoding`. Set to `false` if a reverse proxy or CDN already compresses, to avoid compressing twice. `server.js` only — Vercel compresses at the edge. |
 | `COMPRESSION_THRESHOLD_BYTES` | `1024` | Responses smaller than this are sent as-is. Only used when `COMPRESSION_ENABLED=true`. |
 | `CORS_ENABLED` | `true` | Set to `false` to turn off the central CORS layer in `server.js` / `api/index.js`. |

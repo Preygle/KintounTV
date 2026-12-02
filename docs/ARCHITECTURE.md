@@ -1,8 +1,8 @@
 # How KintounTV works
 
 KintounTV is a React and TypeScript app (`src/`) shipped as a website, a Windows desktop app, and an
-Android app. The original AniLab API supplies browsing and catalog data. A self-hosted Anivexa API
-is used only for episode lists and stream links.
+Android app. The original AniLab API supplies browsing and catalog data. Anivexa is used only for
+episode lists and stream links; Android bundles and runs it inside the APK.
 
 ## Request paths
 
@@ -10,14 +10,17 @@ is used only for episode lists and stream links.
 | --- | --- | --- |
 | Catalog: home, search, genres, title details and franchise relations | `/api/*`, proxied to the original AniLab API | Vite dev proxy, `server.mjs`, `desktop/api.go`, Android `LocalServer.java` |
 | AniList-only title search fallback | AniList GraphQL, only when legacy search has no results | `src/api.ts` |
-| Playback lookup: episode lists and watch responses | `/playback-api/*`, proxied to Anivexa | Vite dev proxy, `server.mjs`, `desktop/api.go`, Android `LocalServer.java` |
+| Playback lookup: episode lists and watch responses | `/playback-api/*`, proxied to Anivexa | Vite dev proxy and `desktop/api.go` use the local Anivexa server; Android `LocalServer.java` uses the embedded Node runtime over a private Unix socket |
 | HLS playlists, keys and media segments | `/hls?u=...` on the app's local origin | `stream.mjs`, `desktop/stream.go`, Android `LocalServer.java` |
 | IntroDB skip data | `/skips/introdb` | `stream.mjs`, `desktop/stream.go`, Android `LocalServer.java` |
 
 The legacy catalog drives ordinary home, search, genre and title browsing, including the original
-grouped, image-led genre page. AniList is not queried while browsing genres. On a legacy search miss,
-AniList search lets users find newer titles; these IDs use the `al:` prefix and their metadata is
-seeded from the search response. AniList requests are cached by the client.
+grouped, image-led genre page. For one selected AniList genre, the opt-in **Show more** section
+fetches additional titles from AniList and filters duplicates against the legacy results using title
+aliases and year. The guide remains available, and AniList is only queried for this supplement when
+the user opens it. On a legacy search miss, AniList search lets users find newer titles; these IDs use
+the `al:` prefix and their metadata is seeded from the search response. AniList requests are cached by
+the client.
 
 When a legacy title is played, its detail title, year and format are matched conservatively against
 AniList. The resulting AniList ID is cached on the device. A missing or ambiguous match leaves the
@@ -42,16 +45,25 @@ HLS stream. The stream's `referer` or `headers.Referer` is passed to the relay. 
 `playlist_key` or `key`, that key is carried to the relay too. Playback lookup requests use
 `cache: no-store` in the client.
 
-The Windows and web player currently expose three tested HLS providers per audio track:
+The player requests the full provider list and ranks all 14 services separately for each audio
+track. It shows at most the first three providers that actually list the current episode, so a
+missing high-ranked provider does not consume one of the three slots. The current rank order is:
 
 | Audio | Provider order |
 | --- | --- |
-| Sub | AniZone, AniHQ, Ani.pm |
-| Dub | Ani.pm, AniKoto, KickAssAnime |
+| Sub | MMani, Ani.pm, AniKoto, AnimeHeaven, AniHQ, AnimeGG, Reanime, KickAssAnime, AnimeNoSub, AniWaves, AnimeOnsen, Pahenime, AniZone, AnimeDunya |
+| Dub | Ani.pm, AniKoto, AnimeGG, Reanime, KickAssAnime, AniWaves, AnimeNoSub, AniHQ, AnimeOnsen, Pahenime, AniZone, AnimeDunya, AnimeHeaven, MMani |
 
-These are ordered fallbacks, not a guarantee that every provider has every episode. When a selected
-server fails, the player can try the next server for that track. The wider Anivexa API still exposes
-other providers, but the Windows/web player does not list them.
+These are ordered choices, not a guarantee that every provider has every episode. The rank number
+shown beside a server is its position in the full list for that audio track; if ranks 2 and 3 are
+missing for an episode, the next available ranks are shown. If a selected source fails, playback
+tries the next listed source. HLS is preferred; direct MP4/WebM files are used when a provider does
+not return HLS. Embed-only and DASH responses are not supported by the player.
+
+The initial rank order comes from the bounded live provider audit in
+[`STREAMING-AUDIT.md`](STREAMING-AUDIT.md). Each provider uses its configured sample title, so the
+rank is a global starting preference rather than a per-title playback guarantee. The app always uses
+the selected title's actual episode availability when building the Sub and Dub lists.
 
 The Node and Windows relays fetch the selected playlist and rewrite variant, key, initialization and
 segment URIs back through `/hls`, preserving the required referer. They decode Base64-plus-XOR
@@ -62,8 +74,11 @@ rewritten URLs and decodes keyed manifests and image-wrapped FlixCloud segments.
 
 ### Running the playback API
 
-There is no hosted Anivexa instance supplied by KintounTV. Run the copy in this repository for local
-development:
+The Android APK includes Anivexa and starts it in a Node.js 24 mobile runtime. The app connects to
+the backend through a Unix socket under its private files directory; no port is opened on the phone.
+The API still contacts AniList and the provider sites over the internet while resolving playback.
+
+For web and Windows development builds, run the copy in this repository locally:
 
 ```sh
 cd anivexa-api
@@ -81,12 +96,11 @@ npm run dev
 # Or use `npm start` after `npm run build`, or launch the desktop executable in this terminal.
 ```
 
-The Android catalog and playback bases are source constants in
-`android/src/app/kintountv/player/LocalServer.java`. Point the playback base at an address reachable
-from the phone and rebuild the APK; `localhost` on Android refers to the phone itself. For external
-use, deploy the API to a reachable host and follow the deployment guidance in
-[`anivexa-api/README.md`](../anivexa-api/README.md). A desktop build also needs that API available
-while the app runs.
+The Android catalog API base remains in `android/src/app/kintountv/player/LocalServer.java`.
+Playback is self-hosted in the APK. The build downloads pinned Node Mobile, JNA and C++ runtime
+artifacts, verifies each archive hash, and bundles them with the Anivexa source and production npm
+dependencies. Windows/web builds still need the local or externally hosted Anivexa API available
+while the app runs; see [`anivexa-api/README.md`](../anivexa-api/README.md).
 
 ### Checking provider playback
 
@@ -108,11 +122,12 @@ the rename used `%LOCALAPPDATA%\AniLab`, and that profile is moved once on first
 ## Android app
 
 The Android shell (`android/src`) is built with the plain SDK tools: aapt2, javac, d8 and apksigner,
-without Gradle. The site is bundled in the APK and served from
-`https://appassets.androidplatform.net` via `shouldInterceptRequest`. `LocalServer.java` handles
-local routes and video fullscreen uses `onShowCustomView`. The playback API base is a Java source
-constant, and the Android HLS relay has not yet been brought to feature parity with the Windows/Node
-relay; see [Playback](#playback).
+without Gradle. The site and Anivexa production backend are bundled in the APK. `AnivexaRuntime.java`
+starts the embedded Node 24 runtime on a background thread; `LocalServer.java` sends playback API
+requests through an app-private Unix socket. `LocalServer.java` also serves the catalog proxy and
+HLS relay, and video fullscreen uses `onShowCustomView`. Android's HLS relay carries playlist keys
+through rewritten URLs and decodes keyed manifests and image-wrapped FlixCloud segments; see
+[Playback](#playback).
 
 ## Intro and credits skipping
 

@@ -103,15 +103,17 @@ func badRequest(field string) error {
 	return &httpError{http.StatusBadRequest, "invalid " + field}
 }
 
-// Keep in sync with src/api.ts. Order is the tested preference per language; the downloader
-// walks this combined list and selects the matching audio track.
-var anivexaProviders = []string{"anizone", "anihq", "anipm", "anikoto", "kaa"}
+// Keep these provider ranks in sync with src/api.ts. The server list returns the top three
+// ranked providers that actually have the requested episode for each audio track.
+var anivexaProviders = []string{"anihq", "reanime", "anikoto", "animegg", "animenosub", "anizone", "aniwaves", "pahenime", "kaa", "animedunya", "animeonsen", "anipm", "animeheaven", "mmani"}
 var anivexaProvidersByAudio = map[string][]string{
-	"sub": {"anizone", "anihq", "anipm"},
-	"dub": {"anipm", "anikoto", "kaa"},
+	"sub": {"mmani", "anipm", "anikoto", "animeheaven", "anihq", "animegg", "reanime", "kaa", "animenosub", "aniwaves", "animeonsen", "pahenime", "anizone", "animedunya"},
+	"dub": {"anipm", "anikoto", "animegg", "reanime", "kaa", "aniwaves", "animenosub", "anihq", "animeonsen", "pahenime", "anizone", "animedunya", "animeheaven", "mmani"},
 }
 var anivexaProviderLabels = map[string]string{
-	"anizone": "AniZone", "anihq": "AniHQ", "anipm": "Ani.pm", "anikoto": "AniKoto", "kaa": "KickAssAnime",
+	"anihq": "AniHQ", "reanime": "Reanime", "anikoto": "AniKoto", "animegg": "AnimeGG", "animenosub": "AnimeNoSub",
+	"anizone": "AniZone", "aniwaves": "AniWaves", "pahenime": "Pahenime", "kaa": "KickAssAnime",
+	"animedunya": "AnimeDunya", "animeonsen": "AnimeOnsen", "anipm": "Ani.pm", "animeheaven": "AnimeHeaven", "mmani": "MMani",
 }
 
 type anivexaEpisode struct {
@@ -175,7 +177,8 @@ func (s *streamService) listServers(ctx context.Context, postID, episodeID strin
 		List []srv `json:"list"`
 	}{}
 	for _, lang := range []string{"sub", "dub"} {
-		for _, provider := range anivexaProvidersByAudio[lang] {
+		shown := 0
+		for rank, provider := range anivexaProvidersByAudio[lang] {
 			data, exists := payload[provider]
 			if !exists {
 				continue
@@ -192,8 +195,13 @@ func (s *streamService) listServers(ctx context.Context, postID, episodeID strin
 			}
 			for _, ep := range episodes {
 				if ep.Number == num && ep.ID != "" {
-					list.List = append(list.List, srv{ID: ep.ID, Lang: lang, Name: label + " (" + audio + ")"})
+					list.List = append(list.List, srv{ID: ep.ID, Lang: lang, Name: fmt.Sprintf("#%d %s (%s)", rank+1, label, audio)})
+					shown++
+					break
 				}
+			}
+			if shown == 3 {
+				break
 			}
 		}
 	}

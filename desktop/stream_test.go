@@ -160,9 +160,19 @@ func TestLinkSelectsPlayableAndCarriesProviderMetadata(t *testing.T) {
 func TestListServersKeepsThreeProvidersPerAudio(t *testing.T) {
 	providers := map[string]any{}
 	for _, name := range anivexaProviders {
+		subEpisodes := []map[string]any{{"id": "watch/" + name + "/1/sub/" + name + "-1", "number": 1}}
+		dubEpisodes := []map[string]any{{"id": "watch/" + name + "/1/dub/" + name + "-1", "number": 1}}
+		// Leave a higher ranked provider without this episode so the selector must fill the slot
+		// from the next available rank while preserving the displayed global rank.
+		if name == "anipm" {
+			subEpisodes = nil
+		}
+		if name == "anikoto" {
+			dubEpisodes = nil
+		}
 		providers[name] = map[string]any{"episodes": map[string]any{
-			"sub": []map[string]any{{"id": "watch/" + name + "/1/sub/" + name + "-1", "number": 1}},
-			"dub": []map[string]any{{"id": "watch/" + name + "/1/dub/" + name + "-1", "number": 1}},
+			"sub": subEpisodes,
+			"dub": dubEpisodes,
 		}}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
@@ -181,20 +191,27 @@ func TestListServersKeepsThreeProvidersPerAudio(t *testing.T) {
 		List []struct {
 			ID   string `json:"id"`
 			Lang string `json:"lang"`
+			Name string `json:"name"`
 		} `json:"list"`
 	}
 	if err := json.Unmarshal(data, &response); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"anizone:sub", "anihq:sub", "anipm:sub", "anipm:dub", "anikoto:dub", "kaa:dub"}
+	want := []struct{ id, lang, name string }{
+		{"mmani", "sub", "#1 MMani (Sub)"},
+		{"anikoto", "sub", "#3 AniKoto (Sub)"},
+		{"animeheaven", "sub", "#4 AnimeHeaven (Sub)"},
+		{"anipm", "dub", "#1 Ani.pm (Dub)"},
+		{"animegg", "dub", "#3 AnimeGG (Dub)"},
+		{"reanime", "dub", "#4 Reanime (Dub)"},
+	}
 	if len(response.List) != len(want) {
 		t.Fatalf("got %d server entries, want %d: %s", len(response.List), len(want), data)
 	}
 	for i, item := range response.List {
 		parts := strings.Split(item.ID, "/")
-		got := parts[1] + ":" + item.Lang
-		if got != want[i] {
-			t.Fatalf("server %d = %q, want %q", i, got, want[i])
+		if parts[1] != want[i].id || item.Lang != want[i].lang || item.Name != want[i].name {
+			t.Fatalf("server %d = (%q, %q, %q), want (%q, %q, %q)", i, parts[1], item.Lang, item.Name, want[i].id, want[i].lang, want[i].name)
 		}
 	}
 }

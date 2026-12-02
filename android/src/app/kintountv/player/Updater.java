@@ -36,7 +36,7 @@ final class Updater {
     private static final String ASSET = "KintounTV.apk";
     private static final String ACTION = "app.kintountv.player.UPDATE_STATUS";
     private static final Pattern VERSION = Pattern.compile("^\\d+\\.\\d+\\.\\d+$");
-    private static final long MAX_APK = 64L << 20;
+    private static final long MAX_APK = 128L << 20;
 
     private static Updater instance;
 

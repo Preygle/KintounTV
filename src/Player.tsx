@@ -131,6 +131,8 @@ export default function Player({ src, overlay, skip, startAt = 0, title, subtitl
     if (!video) return;
     let hls: HlsType | null = null;
     let cancelled = false;
+    let fileReadyListener: (() => void) | null = null;
+    let fileErrorListener: (() => void) | null = null;
     setWaiting(true);
     setLevels([]);
     setSubTracks([]);
@@ -159,6 +161,22 @@ export default function Player({ src, overlay, skip, startAt = 0, title, subtitl
     };
 
     (async () => {
+      const format = new URL(src, window.location.href).searchParams.get("format");
+      if (format === "file" || format === "webm") {
+        const mime = format === "webm" ? "video/webm" : "video/mp4";
+        if (!video.canPlayType(mime)) {
+          callbacks.current.onFatalError?.("This system cannot play this video format.");
+          return;
+        }
+        fileReadyListener = start;
+        fileErrorListener = () => callbacks.current.onFatalError?.(`Playback failed (media error ${video.error?.code ?? "unknown"})`);
+        video.addEventListener("loadedmetadata", fileReadyListener, { once: true });
+        video.addEventListener("error", fileErrorListener, { once: true });
+        video.src = src;
+        video.load();
+        return;
+      }
+
       const { default: Hls } = await import("hls.js");
       if (cancelled) return;
       if (Hls.isSupported()) {
@@ -227,6 +245,8 @@ export default function Player({ src, overlay, skip, startAt = 0, title, subtitl
       cancelled = true;
       hls?.destroy();
       hlsRef.current = null;
+      if (fileReadyListener) video.removeEventListener("loadedmetadata", fileReadyListener);
+      if (fileErrorListener) video.removeEventListener("error", fileErrorListener);
       video.removeAttribute("src");
       video.load();
     };

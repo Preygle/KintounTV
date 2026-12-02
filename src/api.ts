@@ -10,6 +10,8 @@ export interface Post {
   // Present for AniList-only search results so the card can use the search response without
   // refetching a full detail record for every result.
   meta?: Featured;
+  // AniList titles and aliases let the opt-in genre supplement avoid catalog duplicates.
+  matchTitles?: string[];
 }
 
 export interface Featured {
@@ -143,6 +145,12 @@ const MEDIA_FIELDS = `
   genres
   isAdult
 `;
+
+export const ANILIST_GENRES = [
+  "Action", "Adventure", "Comedy", "Drama", "Ecchi", "Fantasy", "Hentai", "Horror", "Mahou Shoujo",
+  "Mecha", "Music", "Mystery", "Psychological", "Romance", "Sci-Fi", "Slice of Life", "Sports",
+  "Supernatural", "Thriller",
+] as const;
 
 // AniList allows 90 requests/min per IP; cache GraphQL calls the same as REST ones.
 const anilistCache = new Map<string, { at: number; promise: Promise<any> }>();
@@ -355,20 +363,29 @@ interface AnivexaWatchResponse {
 
 const NON_PROVIDER_KEYS = new Set(["page", "type", "mappings"]);
 
-// Three tested sources per audio track. The selected routes produced readable MPEG-TS/fMP4
-// segments; exclude providers that return only embeds, MP4 files, or unsupported encrypted images.
+// Rank every Anivexa provider from the live provider audit, separately for each audio track.
+// For each episode, show the three highest-ranked providers that actually list that episode.
 const PROVIDER_LABELS: Record<string, string> = {
-  anizone: "AniZone",
   anihq: "AniHQ",
-  anipm: "Ani.pm",
-  kaa: "KickAssAnime",
+  reanime: "Reanime",
   anikoto: "AniKoto",
+  animegg: "AnimeGG",
+  animenosub: "AnimeNoSub",
+  anizone: "AniZone",
+  aniwaves: "AniWaves",
+  pahenime: "Pahenime",
+  kaa: "KickAssAnime",
+  animedunya: "AnimeDunya",
+  animeonsen: "AnimeOnsen",
+  anipm: "Ani.pm",
+  animeheaven: "AnimeHeaven",
+  mmani: "MMani",
 };
-const PROVIDERS_BY_AUDIO: Record<"sub" | "dub", string[]> = {
-  sub: ["anizone", "anihq", "anipm"],
-  dub: ["anipm", "anikoto", "kaa"],
+const PROVIDER_RANKING: Record<"sub" | "dub", string[]> = {
+  sub: ["mmani", "anipm", "anikoto", "animeheaven", "anihq", "animegg", "reanime", "kaa", "animenosub", "aniwaves", "animeonsen", "pahenime", "anizone", "animedunya"],
+  dub: ["anipm", "anikoto", "animegg", "reanime", "kaa", "aniwaves", "animenosub", "anihq", "animeonsen", "pahenime", "anizone", "animedunya", "animeheaven", "mmani"],
 };
-const PROVIDERS = [...new Set([...PROVIDERS_BY_AUDIO.sub, ...PROVIDERS_BY_AUDIO.dub])];
+const PROVIDERS = Object.keys(PROVIDER_LABELS);
 
 // Full /episodes/:provider.../:anilistId payload, shared by episodes()/servers()/source().
 const episodesCache = new Map<string, { at: number; promise: Promise<AnivexaEpisodesResponse> }>();
@@ -434,11 +451,15 @@ export const watchApi = {
     const servers: Server[] = [];
     const byProvider = new Map(providerEntries(payload));
     for (const audio of ["sub", "dub"] as const) {
-      for (const provider of PROVIDERS_BY_AUDIO[audio]) {
+      let shown = 0;
+      for (const [index, provider] of PROVIDER_RANKING[audio].entries()) {
         const data = byProvider.get(provider);
         if (!data) continue;
         const ep = data.episodes?.[audio]?.find((e) => e.number === num);
-        if (ep?.id) servers.push({ id: ep.id, lang: audio, name: `${PROVIDER_LABELS[provider] ?? provider} (${audio === "sub" ? "Sub" : "Dub"})` });
+        if (ep?.id) {
+          servers.push({ id: ep.id, lang: audio, name: `#${index + 1} ${PROVIDER_LABELS[provider] ?? provider} (${audio === "sub" ? "Sub" : "Dub"})` });
+          if (++shown === 3) break;
+        }
       }
     }
     if (!servers.length) throw new Error("Anivexa has no SUB or DUB source for this episode yet.");
@@ -447,15 +468,19 @@ export const watchApi = {
   // serverId is the Anivexa-provided relative watch path, e.g. "watch/reanime/21/sub/reanime-1".
   source: async (_postId: string, serverId: string): Promise<string> => {
     const watch = await fetchJson<AnivexaWatchResponse>(`/playback-api/${serverId}`, { cache: "no-store" });
-    // The player is HLS-only. Exclude MP4/embed responses; the relay handles ReAnime's
-    // encrypted manifests and image-wrapped segments.
+    // Prefer adaptive HLS, but keep verified direct video files as a fallback (for example,
+    // AnimeHeaven). Embed pages and DASH are not playable in the current player.
     const streams = (watch.streams ?? []).filter((s) => {
       const kind = String(s.type ?? "").toLowerCase();
       const isHls = /hls|m3u8|mpegurl/.test(kind) || /\.m3u8(?:$|[?#])/i.test(s.url);
-      return isHls;
+      const isFile = /mp4|m4v|webm|video|file/.test(kind) || /\.(mp4|m4v|webm)(?:$|[?#])/i.test(s.url);
+      return isHls || isFile;
     });
     const provider = serverId.split("/")[1];
     streams.sort((a, b) => {
+      const hlsA = /hls|m3u8|mpegurl/i.test(a.type) || /\.m3u8(?:$|[?#])/i.test(a.url);
+      const hlsB = /hls|m3u8|mpegurl/i.test(b.type) || /\.m3u8(?:$|[?#])/i.test(b.url);
+      if (hlsA !== hlsB) return Number(hlsB) - Number(hlsA);
       // Live probes show Ani.pm's primary settlement URL can return a dead manifest while its
       // Beta mirror is playable; choose that mirror first when Anivexa supplies both.
       if (provider === "anipm") {
@@ -467,6 +492,10 @@ export const watchApi = {
     const pick = streams[0];
     if (!pick?.url) throw new Error("This server has no video right now — try another one");
     const params = new URLSearchParams({ u: pick.url });
+    const kind = String(pick.type ?? "").toLowerCase();
+    if (/mp4|m4v|webm|video|file/.test(kind) || /\.(mp4|m4v|webm)(?:$|[?#])/i.test(pick.url)) {
+      params.set("format", /webm/.test(kind) || /\.webm(?:$|[?#])/i.test(pick.url) ? "webm" : "file");
+    }
     const headerReferer = Object.entries(pick.headers ?? {}).find(([name]) => name.toLowerCase() === "referer")?.[1];
     const referer = pick.referer || headerReferer || (provider === "reanime" ? "https://flixcloud.cc/" : "");
     if (referer) params.set("ref", referer);
@@ -614,7 +643,13 @@ async function resolvePlaybackAniListId(postId: string): Promise<string> {
 }
 
 function anilistPost(media: AniMedia, id = `${ANI_POST_PREFIX}${media.id}`): Post {
-  return { id, poster: media.coverImage?.large ?? "", age: media.isAdult ? "18+" : null, meta: { ...toFeatured(media), id } };
+  return {
+    id,
+    poster: media.coverImage?.large ?? "",
+    age: media.isAdult ? "18+" : null,
+    meta: { ...toFeatured(media), id },
+    matchTitles: [media.title.english, media.title.romaji, media.title.native].filter((title): title is string => Boolean(title)),
+  };
 }
 
 function anilistDetail(media: AniMedia): PostDetail {
@@ -658,6 +693,11 @@ export const api = {
   category: async (id: string, page: number): Promise<Post[]> => {
     const data = await request<LegacyPostsResponse>("/api/category", { id, page });
     return (data.posts ?? []).map(legacyPost);
+  },
+  anilistCategory: async (genre: string, page: number): Promise<Post[]> => {
+    if (!(ANILIST_GENRES as readonly string[]).includes(genre)) throw new Error(`AniList does not list ${genre} as a genre.`);
+    const media = await fetchPage({ page, perPage: 24, genre, sort: ["POPULARITY_DESC"] });
+    return media.map((item) => anilistPost(item));
   },
   search: async (query: string, page: number): Promise<Post[]> => {
     const data = await request<LegacyPostsResponse>("/api/search", { query, page });

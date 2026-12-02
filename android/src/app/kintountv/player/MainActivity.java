@@ -39,6 +39,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        AnivexaRuntime.start(getApplicationContext());
         Downloads downloads = Downloads.get(this);
         // Android 13+: the download progress notification needs permission; ask on the first download.
         downloads.onFirstAdd = new Runnable() {
@@ -54,7 +55,7 @@ public class MainActivity extends Activity {
                 });
             }
         };
-        server = new LocalServer(getAssets(), downloads, Updater.get(this));
+        server = new LocalServer(getAssets(), downloads, Updater.get(this), AnivexaRuntime.socketFile(this));
 
         web = new WebView(this);
         web.setBackgroundColor(Color.rgb(13, 13, 18));

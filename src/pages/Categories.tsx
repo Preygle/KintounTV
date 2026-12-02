@@ -1,10 +1,10 @@
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api } from "../api";
-import { useMeta } from "../catalog";
+import { ANILIST_GENRES, api, type Post } from "../api";
+import { loadMeta, useMeta, type PostMeta } from "../catalog";
 import { CATEGORY_GROUPS, type CategoryGroup, type CategoryInfo } from "../categoryInfo";
-import { CardSkeleton, Img, PageHeader, PosterCard, Spinner, Status } from "../components";
-import { useAsync } from "../hooks";
+import { CardSkeleton, Img, PageHeader, PagedGrid, PosterCard, Spinner, Status } from "../components";
+import { useAsync, usePaged } from "../hooks";
 import { CheckIcon, CloseIcon } from "../icons";
 import { useTagResults, type MatchMode } from "../tagSearch";
 
@@ -45,6 +45,63 @@ function CategoryCard({ info, selected, onToggle }: { info: CategoryInfo; select
   );
 }
 
+function titleKey(title: string): string {
+  return title.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+function MissingTitles({ genre, legacyItems }: { genre: string; legacyItems: Post[] }) {
+  const legacyKey = legacyItems.map((item) => item.id).join(",");
+  const [existing, setExisting] = useState<{ key: string; ready: boolean; metas: PostMeta[] }>({ key: "", ready: false, metas: [] });
+  const pages = usePaged((page) => api.anilistCategory(genre, page), [genre]);
+
+  useEffect(() => {
+    let live = true;
+    setExisting({ key: legacyKey, ready: false, metas: [] });
+    const ids = legacyKey ? legacyKey.split(",") : [];
+    Promise.all(ids.map((id) => loadMeta(id).catch(() => null))).then((results) => {
+      if (live) setExisting({ key: legacyKey, ready: true, metas: results.filter((meta): meta is PostMeta => !!meta) });
+    });
+    return () => {
+      live = false;
+    };
+  }, [legacyKey]);
+
+  const ready = existing.key === legacyKey && existing.ready;
+  const missing = ready
+    ? pages.items.filter((post) => {
+        const names = post.matchTitles?.length ? post.matchTitles : [post.meta?.title ?? ""];
+        const year = Number(post.meta?.premiered?.match(/\d{4}/)?.[0]) || null;
+        return !existing.metas.some((old) => {
+          if (year && old.year && year !== old.year) return false;
+          const oldTitle = titleKey(old.title);
+          return !!oldTitle && names.some((name) => titleKey(name) === oldTitle);
+        });
+      })
+    : [];
+
+  return (
+    <section className="cat-results" aria-live="polite">
+      <div className="row-head">
+        <h2 className="row-title">{ready ? `${missing.length}${pages.done ? "" : "+"} additional titles` : "Checking for missing titles…"}</h2>
+        <span className="cat-results-note">AniList · {genre}</span>
+      </div>
+      {!ready ? (
+        <div className="cat-more"><Spinner /></div>
+      ) : (
+        <PagedGrid
+          items={missing}
+          loading={pages.loading}
+          done={pages.done}
+          error={pages.error}
+          loadMore={pages.loadMore}
+          retry={pages.retry}
+          empty={<Status message={`No additional ${genre} titles were found.`} />}
+        />
+      )}
+    </section>
+  );
+}
+
 function Results({ tags, mode }: { tags: CategoryInfo[]; mode: MatchMode }) {
   const { items, loading, error, done, checked, more } = useTagResults(
     tags.map((t) => t.ids),
@@ -56,6 +113,8 @@ function Results({ tags, mode }: { tags: CategoryInfo[]; mode: MatchMode }) {
       ? names[0]
       : `${mode === "all" ? "all of" : "any of"} ${names.slice(0, -1).join(", ")} ${mode === "all" ? "and" : "or"} ${names[names.length - 1]}`;
   const readAll = mode === "all" && tags.length > 1;
+  const canSupplement = tags.length === 1 && (ANILIST_GENRES as readonly string[]).includes(tags[0].name);
+  const [showMissing, setShowMissing] = useState(false);
   const progress = readAll && loading ? ` · searching, ${checked.toLocaleString("en")} titles checked` : "";
   return (
     <section className="cat-results" aria-live="polite">
@@ -75,7 +134,15 @@ function Results({ tags, mode }: { tags: CategoryInfo[]; mode: MatchMode }) {
         ))}
         {loading && !items.length && Array.from({ length: 12 }, (_, i) => <CardSkeleton key={i} />)}
       </div>
-      {!items.length && !loading && done && <Status message="No title is in all of these categories. Try “Any”, or fewer categories." />}
+      {!items.length && !loading && done && !showMissing && <Status message="No title is in all of these categories. Try “Any”, or fewer categories." />}
+      {done && canSupplement && (
+        <div className="cat-more">
+          <button className="btn" onClick={() => setShowMissing((visible) => !visible)}>
+            {showMissing ? "Hide AniList titles" : `Show more ${tags[0].name} titles`}
+          </button>
+        </div>
+      )}
+      {showMissing && canSupplement && <MissingTitles genre={tags[0].name} legacyItems={items} />}
       {!done && !error && (
         <div className="cat-more">
           {loading ? (
