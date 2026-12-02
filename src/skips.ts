@@ -1,5 +1,6 @@
-// Intro / recap / credits timestamps. AniLab ids aren't MAL ids, so titles are matched to MAL
-// through AniList's search (cached). Sources, in order:
+// Intro / recap / credits timestamps. The catalog's postId is an AniList id, so its MAL id and
+// banner come straight from AniList's Media(id) lookup (cached) — no title matching needed.
+// Sources, in order:
 // 1. AniSkip (anime-only, keyed by MAL id). Times are submitted per encode length: an encode within
 //    5 s of ours is trusted for auto-skip, within 20 s only for a manual Skip button.
 // 2. TheIntroDB (by TVDB id) and IntroDB (by IMDb id), general TV databases, fill in whatever
@@ -17,7 +18,7 @@ export interface SkipSegment {
 }
 
 export interface TitleLookup {
-  postId: number;
+  postId: string;
   title: string;
   type?: string | null;
   premiered?: string | null;
@@ -33,15 +34,6 @@ const MISS_TTL = 3 * 86400000;
 const EXACT_DELTA = 5;
 const MAX_DELTA = 20;
 
-const FORMATS: Record<string, string[]> = {
-  tv: ["TV", "TV_SHORT"],
-  movie: ["MOVIE"],
-  ona: ["ONA"],
-  ova: ["OVA"],
-  special: ["SPECIAL", "TV_SHORT"],
-  "tv special": ["SPECIAL", "TV_SHORT"],
-};
-
 // banner: AniList's wide artwork (home hero, card fallbacks); missing in entries cached before it was kept.
 type MalCache = Record<string, { mal: number; banner?: string | null; at: number }>;
 type Match = { mal: number; banner: string | null };
@@ -55,45 +47,24 @@ function loadMalCache(): MalCache {
 }
 
 const malCache = loadMalCache();
-const malPending = new Map<number, Promise<Match>>();
+const malPending = new Map<string, Promise<Match>>();
 const skipCache = new Map<string, Promise<SkipSegment[]>>();
-
-const norm = (s: string | null | undefined) => (s ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
 
 interface AniListMedia {
   idMal: number | null;
-  format: string | null;
-  seasonYear: number | null;
-  title: { romaji: string | null; english: string | null };
-  synonyms: string[] | null;
   bannerImage: string | null;
 }
 
-async function searchAniList(lookup: TitleLookup): Promise<Match> {
-  const query = `query($s:String){Page(perPage:8){media(search:$s,type:ANIME){idMal format seasonYear title{romaji english} synonyms bannerImage}}}`;
+async function fetchById(postId: string): Promise<Match> {
+  const query = `query($id:Int){Media(id:$id,type:ANIME){idMal bannerImage}}`;
   const res = await fetch("https://graphql.anilist.co", {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ query, variables: { s: lookup.title } }),
+    body: JSON.stringify({ query, variables: { id: Number(postId) } }),
   });
   if (!res.ok) throw new Error(`AniList ${res.status}`);
-  const media = ((await res.json()) as { data?: { Page?: { media?: AniListMedia[] } } }).data?.Page?.media ?? [];
-  const year = Number(lookup.premiered?.match(/\d{4}/)?.[0]) || null;
-  const formats = FORMATS[(lookup.type ?? "").toLowerCase().trim()] ?? [];
-  let best: Match = { mal: 0, banner: null };
-  let bestScore = 0;
-  media.forEach((m, i) => {
-    if (!m.idMal) return;
-    let score = i === 0 ? 1 : 0;
-    if (year && m.seasonYear === year) score += 3;
-    if (m.format && formats.includes(m.format)) score += 2;
-    if ([m.title.english, m.title.romaji, ...(m.synonyms ?? [])].map(norm).includes(norm(lookup.title))) score += 4;
-    if (score > bestScore) {
-      bestScore = score;
-      best = { mal: m.idMal, banner: m.bannerImage };
-    }
-  });
-  return bestScore >= 4 ? best : { mal: 0, banner: null };
+  const media = ((await res.json()) as { data?: { Media?: AniListMedia | null } }).data?.Media;
+  return { mal: media?.idMal ?? 0, banner: media?.bannerImage ?? null };
 }
 
 function matchFor(lookup: TitleLookup): Promise<Match> {
@@ -103,7 +74,7 @@ function matchFor(lookup: TitleLookup): Promise<Match> {
   }
   let pending = malPending.get(lookup.postId);
   if (!pending) {
-    pending = searchAniList(lookup)
+    pending = fetchById(lookup.postId)
       .then((match) => {
         malCache[lookup.postId] = { ...match, at: Date.now() };
         try {
@@ -122,7 +93,7 @@ function matchFor(lookup: TitleLookup): Promise<Match> {
 const malIdFor = (lookup: TitleLookup) => matchFor(lookup).then((m) => m.mal);
 
 /** Cached banner without a lookup (undefined: not looked up yet). */
-export function cachedBanner(postId: number): string | null | undefined {
+export function cachedBanner(postId: string): string | null | undefined {
   const cached = malCache[postId];
   return cached && "banner" in cached ? (cached.banner ?? null) : undefined;
 }

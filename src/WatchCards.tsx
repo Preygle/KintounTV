@@ -14,7 +14,7 @@ function timeLeft(t: number, d: number) {
 }
 
 interface EpisodeCardProps {
-  postId: number;
+  postId: string;
   to: string;
   title: string;
   number: string;

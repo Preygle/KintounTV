@@ -12,7 +12,7 @@ import { toggleMyList, useMyList } from "../myList";
 import { useProgress } from "../progress";
 
 export default function PostPage() {
-  const id = Number(useParams().id);
+  const id = useParams().id ?? "";
   const navigate = useNavigate();
   const { data: post, error, loading, reload } = useAsync(() => api.post(id), [id]);
   const inList = useMyList().includes(id);

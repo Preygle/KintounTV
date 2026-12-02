@@ -23,7 +23,7 @@ import android.widget.FrameLayout;
 
 /**
  * KintounTV for Android: the same web app as the desktop exe, in a WebView. The bundled site and the
- * /api, /stream and /hls endpoints are served from a fixed in-app origin by {@link LocalServer},
+ * /api and /hls endpoints are served from a fixed in-app origin by {@link LocalServer},
  * so storage (My List, watch history, account) persists. Outside pages open in the system browser.
  */
 public class MainActivity extends Activity {

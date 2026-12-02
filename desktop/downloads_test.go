@@ -56,7 +56,7 @@ func TestDownloadRenewsExpiredLink(t *testing.T) {
 		}
 		var segs []segment
 		for i := 0; i < 7; i++ {
-			segs = append(segs, segment{fmt.Sprintf("%s/%s/%d", cdn.URL, gen, i), 2.5})
+			segs = append(segs, segment{fmt.Sprintf("%s/%s/%d", cdn.URL, gen, i), 2.5, ""})
 		}
 		return segs, 360, nil
 	}

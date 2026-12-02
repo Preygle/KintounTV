@@ -24,7 +24,7 @@ function pickServer(servers: Server[], lang: string, failed: Set<number>): numbe
 }
 
 export default function Watch() {
-  const postId = Number(useParams().id);
+  const postId = useParams().id ?? "";
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const prefs = usePlayerPrefs();
@@ -270,7 +270,7 @@ export default function Watch() {
 }
 
 interface EpisodeBrowserProps {
-  postId: number;
+  postId: string;
   list: Episode[];
   current: Episode | undefined;
   onPick: (ep: Episode) => void;

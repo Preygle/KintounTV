@@ -8,3 +8,6 @@ dist
 node_modules
 desktop/winres/winres.gen.json
 release
+anivexa-api/.env
+anivexa-api/core/.cache
+desktop/kintountv-desktop.exe

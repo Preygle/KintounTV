@@ -13,31 +13,40 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Serves the in-app origin: bundled site files, the AniLab catalog API proxy (/api), the KYOTO
- * Player streaming lookups (/stream), the HLS relay (/hls) and downloads (/downloads, see
- * {@link Downloads}). Android counterpart of the desktop exe's Go server (desktop/api.go,
- * desktop/stream.go, desktop/downloads.go) — keep the behaviour in sync.
+ * Serves the in-app origin: bundled site files, the Anivexa playback proxy (/api — episode lists
+ * and watch links only; catalog comes from AniList's GraphQL API client-side, see src/api.ts),
+ * the HLS relay (/hls) and downloads (/downloads, see {@link Downloads}). Android counterpart of
+ * the desktop exe's Go server (desktop/api.go, desktop/stream.go, desktop/downloads.go) — keep
+ * the behaviour, and the curated provider list, in sync with both.
  */
 final class LocalServer implements Downloads.Resolver {
-    private static final String UPSTREAM = "https://anilab2.amdapi.click/api/";
-    private static final Set<String> ENDPOINTS = new HashSet<>(Arrays.asList("home", "config", "categories", "category", "latest", "post", "search", "list"));
-    private static final String KYOTO = "https://app.kyotoplayer.com/api/v4/";
-    private static final String KYOTO_UA = "okhttp/4.12.0";
+    // There is no hosted public Anivexa instance (self-hosted only, see .env.example) — point
+    // this at your own deployment before shipping; defaults to the same address the desktop app
+    // and dev server fall back to.
+    private static final String ANIVEXA_API_BASE = "http://localhost:4000/";
     static final String BROWSER_UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36";
-    static final Pattern ID = Pattern.compile("^[A-Za-z0-9_./-]{1,64}$");
+    static final Pattern ID = Pattern.compile("^[A-Za-z0-9_./-]{1,128}$");
     private static final Pattern URI_ATTR = Pattern.compile("URI=\"([^\"]+)\"");
-    private static final long API_TTL = 3 * 60_000, CONFIG_TTL = 10 * 60_000, EPISODES_TTL = 5 * 60_000;
+    private static final long API_TTL = 3 * 60_000;
+
+    // Same curated providers as src/api.ts's watchApi (PROVIDER_LABELS) — keep both in sync.
+    private static final Map<String, String> PROVIDER_LABELS = new LinkedHashMap<>();
+    static {
+        PROVIDER_LABELS.put("reanime", "ReAnime");
+        PROVIDER_LABELS.put("aniwaves", "AniWaves");
+        PROVIDER_LABELS.put("kaa", "KickAssAnime");
+        PROVIDER_LABELS.put("anipm", "Ani.pm");
+        PROVIDER_LABELS.put("anikoto", "AniKoto");
+        PROVIDER_LABELS.put("animegg", "AnimeGG");
+    }
 
     private final AssetManager assets;
     private final Downloads downloads;
@@ -48,18 +57,6 @@ final class LocalServer implements Downloads.Resolver {
             return size() > 256;
         }
     };
-
-    private static final class Cached {
-        final long at;
-        final byte[] body;
-        final String type;
-
-        Cached(byte[] body, String type) {
-            this.at = System.currentTimeMillis();
-            this.body = body;
-            this.type = type;
-        }
-    }
 
     LocalServer(AssetManager assets, Downloads downloads, Updater updater) {
         this.assets = assets;
@@ -72,8 +69,7 @@ final class LocalServer implements Downloads.Resolver {
         String path = url.getPath() == null ? "/" : url.getPath();
         try {
             if (path.startsWith("/api/")) return api(method, path.substring(5), url);
-            if (path.startsWith("/stream/")) return stream(path, url);
-            if (path.equals("/hls")) return hls(url.getQueryParameter("u"), headers);
+            if (path.equals("/hls")) return hls(url.getQueryParameter("u"), url.getQueryParameter("ref"), headers);
             if (path.startsWith("/downloads/")) return downloads.handle(path, url, headers);
             if (path.equals("/skips/introdb")) return introDB(url);
             if (path.startsWith("/update/")) return updater.handle(path, url);
@@ -86,7 +82,6 @@ final class LocalServer implements Downloads.Resolver {
     }
 
     // ---- bundled site ---------------------------------------------------------------------------
-
     private WebResourceResponse asset(String path) throws IOException {
         String name = path.equals("/") ? "index.html" : path.substring(1);
         if (name.contains("..")) name = "index.html";
@@ -108,169 +103,118 @@ final class LocalServer implements Downloads.Resolver {
         if (n.endsWith(".js")) return "text/javascript";
         if (n.endsWith(".css")) return "text/css";
         if (n.endsWith(".svg")) return "image/svg+xml";
-        if (n.endsWith(".png")) return "image/png";
         if (n.endsWith(".json") || n.endsWith(".webmanifest")) return "application/json";
         return "application/octet-stream";
     }
 
-    // ---- catalog API ----------------------------------------------------------------------------
-
+    // ---- Anivexa proxy (episode lists and watch links; see src/api.ts) --------------------------
     private WebResourceResponse api(String method, String endpoint, Uri url) throws Exception {
-        if (!ENDPOINTS.contains(endpoint) || !"GET".equals(method)) throw new HttpError(404, "not found");
+        if (!"GET".equals(method)) throw new HttpError(405, "method not allowed");
         String query = url.getEncodedQuery();
-        String target = UPSTREAM + endpoint + (query == null ? "" : "?" + query);
-        byte[] body = null;
-        String upstreamMethod = "GET";
-        if (endpoint.equals("list")) {
-            // My List arrives as GET list?page=N&ids=1,2,3 (POST bodies of intercepted requests are not
-            // visible to the app); the upstream wants POST list?page=N with {"ids":[...]}.
-            JSONArray ids = new JSONArray();
-            String raw = url.getQueryParameter("ids");
-            if (raw != null) for (String s : raw.split(",")) {
-                try {
-                    int n = Integer.parseInt(s.trim());
-                    if (n > 0) ids.put(n);
-                } catch (NumberFormatException ignored) {
-                }
-            }
-            String page = url.getQueryParameter("page");
-            target = UPSTREAM + "list?page=" + Uri.encode(page == null ? "1" : page);
-            body = new JSONObject().put("ids", ids).toString().getBytes(StandardCharsets.UTF_8);
-            upstreamMethod = "POST";
-        } else {
-            Cached c;
-            synchronized (cache) {
-                c = cache.get(target);
-            }
-            if (c != null && System.currentTimeMillis() - c.at < API_TTL) return bytes(200, c.type, c.body);
+        String target = ANIVEXA_API_BASE + endpoint + (query == null ? "" : "?" + query);
+        Cached c;
+        synchronized (cache) {
+            c = cache.get(target);
         }
+        if (c != null && System.currentTimeMillis() - c.at < API_TTL) return bytes(200, c.type, c.body);
         Map<String, String> h = new HashMap<>();
         h.put("Accept", "application/json");
-        h.put("Content-Type", "application/json");
-        h.put("os-version", String.valueOf(android.os.Build.VERSION.SDK_INT));
-        h.put("app-id", "com.xo.anilab");
-        h.put("app-version", "105");
-        h.put("os-id", "");
-        HttpURLConnection c = Net.open(upstreamMethod, target, h, body);
+        HttpURLConnection conn = Net.open("GET", target, h, null);
         try {
-            byte[] data = Net.readAll(c);
-            int status = c.getResponseCode();
-            String type = c.getContentType() == null ? "application/json" : c.getContentType();
-            if (status == 200 && body == null) {
+            byte[] data = Net.readAll(conn);
+            int status = conn.getResponseCode();
+            String type = conn.getContentType() == null ? "application/json" : conn.getContentType();
+            if (status == 200) {
                 synchronized (cache) {
                     cache.put(target, new Cached(data, type));
                 }
             }
             return bytes(status, type, data);
         } finally {
-            c.disconnect();
+            conn.disconnect();
         }
     }
 
-    // ---- streaming (KYOTO Player's lookup chain; see desktop/stream.go) -----------------------
-
-    private WebResourceResponse stream(String path, Uri url) throws Exception {
-        JSONObject config = config(url.getQueryParameter("id"));
-        switch (path) {
-            case "/stream/episodes": {
-                String postId = url.getQueryParameter("id");
-                Cached c;
-                synchronized (cache) {
-                    c = cache.get("episodes:" + postId);
-                }
-                if (c != null && System.currentTimeMillis() - c.at < EPISODES_TTL) return bytes(200, "application/json", c.body);
-                byte[] data = getBytes(config.getString("episodes"), kyotoHeaders(), "could not load episodes");
-                new JSONObject(new String(data, StandardCharsets.UTF_8)); // validate
-                synchronized (cache) {
-                    cache.put("episodes:" + postId, new Cached(data, "application/json"));
-                }
-                return bytes(200, "application/json", data);
-            }
-            case "/stream/servers":
-                return bytes(200, "application/json", servers(url.getQueryParameter("id"), url.getQueryParameter("episode")).getBytes(StandardCharsets.UTF_8));
-            case "/stream/source":
-                return json(200, new JSONObject().put("url", relayPath(link(url.getQueryParameter("id"), url.getQueryParameter("server")))).toString());
-            default:
-                throw new HttpError(404, "not found");
-        }
-    }
-
+    // ---- Downloads.Resolver: same curated-provider lookup as watchApi.servers()/source() --------
     @Override
     public String servers(String postId, String episodeId) throws Exception {
-        JSONObject config = config(postId);
-        String ep = checkId(episodeId, "episode");
-        byte[] data = getBytes(config.getString("servers").replace("%id%", ep), kyotoHeaders(), "could not load servers");
-        String body = new String(data, StandardCharsets.UTF_8);
-        new JSONObject(body); // validate
-        return body;
-    }
-
-    /** The HLS master playlist (on the video CDN) behind a server. */
-    @Override
-    public String link(String postId, String serverId) throws Exception {
-        JSONObject config = config(postId);
-        String server = checkId(serverId, "server");
-        JSONObject req = config.getJSONObject("server");
-        Map<String, String> h = kyotoHeaders();
-        JSONArray pairs = req.optJSONArray("headers");
-        if (pairs != null) for (int i = 0; i < pairs.length(); i++) {
-            JSONArray p = pairs.optJSONArray(i);
-            if (p != null && p.length() == 2) h.put(p.getString(0), p.getString(1));
-        }
-        byte[] data = getBytes(req.getString("url").replace("%id%", server), h, "could not load the video source");
-        String link = new JSONObject(new String(data, StandardCharsets.UTF_8)).optString("link", "");
-        if (!link.startsWith("https://")) throw new HttpError(502, "this server has no video right now — try another one");
-        return link;
-    }
-
-    private JSONObject config(String postId) throws Exception {
         checkId(postId, "id");
-        String key = "config:" + postId;
-        Cached c;
-        synchronized (cache) {
-            c = cache.get(key);
+        int num;
+        try {
+            num = Integer.parseInt(episodeId);
+        } catch (NumberFormatException e) {
+            throw new HttpError(400, "invalid episode");
         }
-        if (c != null && System.currentTimeMillis() - c.at < CONFIG_TTL) return new JSONObject(new String(c.body, StandardCharsets.UTF_8));
-        byte[] data = getBytes(KYOTO + "post?id=" + Uri.encode(postId), kyotoHeaders(), "streaming service unreachable");
-        JSONObject json = new JSONObject(new String(data, StandardCharsets.UTF_8));
-        if (json.optString("episodes").isEmpty() || json.optString("servers").isEmpty() || json.optJSONObject("server") == null) {
-            throw new HttpError(502, "no streams available for this title");
+        JSONObject payload = fetchEpisodes(postId);
+        JSONArray list = new JSONArray();
+        for (Map.Entry<String, String> provider : PROVIDER_LABELS.entrySet()) {
+            JSONObject data = payload.optJSONObject(provider.getKey());
+            JSONObject episodes = data == null ? null : data.optJSONObject("episodes");
+            if (episodes == null) continue;
+            for (String audio : new String[]{"sub", "dub"}) {
+                JSONArray eps = episodes.optJSONArray(audio);
+                if (eps == null) continue;
+                for (int i = 0; i < eps.length(); i++) {
+                    JSONObject ep = eps.optJSONObject(i);
+                    if (ep == null || ep.optInt("number", Integer.MIN_VALUE) != num) continue;
+                    String id = ep.optString("id");
+                    if (id.isEmpty()) continue;
+                    String label = provider.getValue() + (audio.equals("dub") ? " (Dub)" : " (Sub)");
+                    list.put(new JSONObject().put("id", id).put("lang", audio).put("name", label));
+                }
+            }
         }
-        synchronized (cache) {
-            cache.put(key, new Cached(data, "application/json"));
-        }
-        return json;
+        return new JSONObject().put("list", list).toString();
     }
 
-    private static Map<String, String> kyotoHeaders() {
+    @Override
+    public String[] link(String postId, String serverId) throws Exception {
+        if (!ID.matcher(serverId).matches()) throw new HttpError(400, "invalid server");
+        String target = ANIVEXA_API_BASE + serverId;
         Map<String, String> h = new HashMap<>();
-        h.put("User-Agent", KYOTO_UA);
         h.put("Accept", "application/json");
-        return h;
-    }
-
-    private static String checkId(String value, String field) throws HttpError {
-        if (value == null || !ID.matcher(value).matches()) throw new HttpError(400, "invalid " + field);
-        return value;
-    }
-
-    private static byte[] getBytes(String url, Map<String, String> headers, String what) throws Exception {
-        HttpURLConnection c;
+        HttpURLConnection c = Net.open("GET", target, h, null);
         try {
-            c = Net.open("GET", url, headers, null);
-        } catch (IOException e) {
-            throw new HttpError(502, what + ": " + e.getMessage());
-        }
-        try {
-            if (c.getResponseCode() != 200) throw new HttpError(502, what + ": HTTP " + c.getResponseCode());
-            return Net.readAll(c);
+            if (c.getResponseCode() != 200) throw new HttpError(502, "could not load source: HTTP " + c.getResponseCode());
+            JSONObject watch = new JSONObject(Net.readString(c));
+            JSONArray streams = watch.optJSONArray("streams");
+            if (streams == null || streams.length() == 0) throw new HttpError(502, "no source for that server");
+            JSONObject pick = streams.getJSONObject(0);
+            for (int i = 0; i < streams.length(); i++) {
+                JSONObject s = streams.getJSONObject(i);
+                if (s.optBoolean("isActive")) {
+                    pick = s;
+                    break;
+                }
+            }
+            String link = pick.optString("url");
+            if (link.isEmpty()) throw new HttpError(502, "no source for that server");
+            return new String[]{link, pick.optString("referer")};
         } finally {
             c.disconnect();
         }
     }
 
-    // ---- skip times ---------------------------------------------------------------------------------
+    private JSONObject fetchEpisodes(String postId) throws Exception {
+        StringBuilder providers = new StringBuilder();
+        for (String p : PROVIDER_LABELS.keySet()) providers.append(p).append('/');
+        String target = ANIVEXA_API_BASE + "episodes/" + providers + Uri.encode(postId) + "?map=false";
+        Map<String, String> h = new HashMap<>();
+        h.put("Accept", "application/json");
+        HttpURLConnection c = Net.open("GET", target, h, null);
+        try {
+            if (c.getResponseCode() != 200) throw new HttpError(502, "could not load episodes: HTTP " + c.getResponseCode());
+            return new JSONObject(Net.readString(c));
+        } finally {
+            c.disconnect();
+        }
+    }
 
+    private static void checkId(String value, String field) throws HttpError {
+        if (value == null || !ID.matcher(value).matches()) throw new HttpError(400, "invalid " + field);
+    }
+
+    // ---- skip times -------------------------------------------------------------------------------
     /** IntroDB skip times (src/skips.ts): its API only allows its own site cross-origin. */
     private WebResourceResponse introDB(Uri url) throws Exception {
         String target = "https://api.introdb.app/segments?imdb_id=" + Uri.encode(nonNull(url.getQueryParameter("imdb_id")))
@@ -292,15 +236,20 @@ final class LocalServer implements Downloads.Resolver {
     }
 
     // ---- HLS relay ------------------------------------------------------------------------------
-
-    private static String relayPath(String target) {
-        return "/hls?u=" + Uri.encode(target);
+    private static String relayPath(String target, String referer) {
+        String q = "u=" + Uri.encode(target);
+        if (referer != null && !referer.isEmpty()) q += "&ref=" + Uri.encode(referer);
+        return "/hls?" + q;
     }
 
-    private WebResourceResponse hls(String target, Map<String, String> requestHeaders) throws Exception {
+    private WebResourceResponse hls(String target, String referer, Map<String, String> requestHeaders) throws Exception {
         if (target == null || !target.startsWith("https://")) throw new HttpError(400, "bad url");
+        // Anivexa reports each stream's real required Referer (e.g. the embed site, not the CDN
+        // host itself); fall back to the target's own origin when none was given.
+        String effectiveReferer = referer != null && !referer.isEmpty() ? referer : originOf(target);
         Map<String, String> h = new HashMap<>();
         h.put("User-Agent", BROWSER_UA);
+        h.put("Referer", effectiveReferer);
         String range = requestHeaders == null ? null : requestHeaders.get("Range");
         if (range != null) h.put("Range", range);
         HttpURLConnection c = Net.open("GET", target, h, null);
@@ -309,8 +258,8 @@ final class LocalServer implements Downloads.Resolver {
         boolean playlist = lowerPath.endsWith(".m3u8") || type.contains("mpegurl");
         int status = c.getResponseCode();
         if (!playlist) {
-            // Segments arrive disguised (".xls", application/vnd.ms-excel) but are plain MPEG-TS.
-            // The stream is handed to the WebView and read lazily, so playback starts immediately.
+            // Segments arrive disguised but are plain MPEG-TS; handed to the WebView and read
+            // lazily, so playback starts immediately.
             Map<String, String> out = new HashMap<>();
             if (c.getHeaderField("Content-Length") != null) out.put("Content-Length", c.getHeaderField("Content-Length"));
             if (c.getHeaderField("Content-Range") != null) out.put("Content-Range", c.getHeaderField("Content-Range"));
@@ -332,25 +281,28 @@ final class LocalServer implements Downloads.Resolver {
                     Matcher m = URI_ATTR.matcher(l);
                     StringBuffer rewritten = new StringBuffer();
                     while (m.find()) {
-                        m.appendReplacement(rewritten, Matcher.quoteReplacement("URI=\"" + relayPath(new URL(base, m.group(1)).toString()) + "\""));
+                        m.appendReplacement(rewritten, Matcher.quoteReplacement("URI=\"" + relayPath(new URL(base, m.group(1)).toString(), effectiveReferer) + "\""));
                     }
                     m.appendTail(rewritten);
                     sb.append(rewritten).append('\n');
                 } else {
-                    sb.append(relayPath(new URL(base, l.trim()).toString())).append('\n');
+                    sb.append(relayPath(new URL(base, l.trim()).toString(), effectiveReferer)).append('\n');
                 }
             }
             Map<String, String> out = new HashMap<>();
             out.put("Cache-Control", "no-store");
-            return new WebResourceResponse("application/vnd.apple.mpegurl", "utf-8", 200, "OK", out,
-                    new ByteArrayInputStream(sb.toString().getBytes(StandardCharsets.UTF_8)));
+            return new WebResourceResponse("application/vnd.apple.mpegurl", "utf-8", 200, "OK", out, new ByteArrayInputStream(sb.toString().getBytes(StandardCharsets.UTF_8)));
         } finally {
             c.disconnect();
         }
     }
 
-    // ---- responses --------------------------------------------------------------------------------
+    private static String originOf(String target) throws IOException {
+        URL u = new URL(target);
+        return u.getProtocol() + "://" + u.getHost() + (u.getPort() > 0 ? ":" + u.getPort() : "") + "/";
+    }
 
+    // ---- responses ---------------------------------------------------------------------------------
     private static final class HttpError extends Exception {
         final int status;
 
@@ -370,12 +322,18 @@ final class LocalServer implements Downloads.Resolver {
 
     static String reason(int status) {
         switch (status) {
-            case 200: return "OK";
-            case 206: return "Partial Content";
-            case 400: return "Bad Request";
-            case 403: return "Forbidden";
-            case 404: return "Not Found";
-            default: return status >= 500 ? "Bad Gateway" : "Status";
+            case 200:
+                return "OK";
+            case 206:
+                return "Partial Content";
+            case 400:
+                return "Bad Request";
+            case 403:
+                return "Forbidden";
+            case 404:
+                return "Not Found";
+            default:
+                return status >= 500 ? "Bad Gateway" : "Status";
         }
     }
 
@@ -388,5 +346,16 @@ final class LocalServer implements Downloads.Resolver {
 
     static WebResourceResponse json(int status, String body) {
         return bytes(status, "application/json", body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static final class Cached {
+        final byte[] body;
+        final String type;
+        final long at = System.currentTimeMillis();
+
+        Cached(byte[] body, String type) {
+            this.body = body;
+            this.type = type;
+        }
     }
 }

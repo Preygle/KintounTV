@@ -41,7 +41,7 @@ export function useAsync<T>(load: () => Promise<T>, deps: unknown[]): AsyncState
 
 // Page-numbered loading that matches the app's PagingSources: start at page 1,
 // keep requesting page + 1 until a page comes back empty.
-export function usePaged<T extends { id: number }>(loadPage: (page: number) => Promise<T[]>, deps: unknown[]) {
+export function usePaged<T extends { id: string | number }>(loadPage: (page: number) => Promise<T[]>, deps: unknown[]) {
   const [items, setItems] = useState<T[]>([]);
   const [page, setPage] = useState(1);
   const [done, setDone] = useState(false);

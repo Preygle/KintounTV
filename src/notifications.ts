@@ -8,7 +8,7 @@ import { getMyListState } from "./myList";
 import { continueItems, getProgressState } from "./progress";
 
 export interface Notice {
-  postId: number;
+  postId: string;
   title: string;
   poster: string;
   episode: string; // latest episode number
@@ -63,10 +63,10 @@ export function clearNotifications() {
   commit({ ...state, items: [] });
 }
 
-function followed(): number[] {
+function followed(): string[] {
   const list = Object.entries(getMyListState().items)
     .sort((a, b) => b[1] - a[1])
-    .map(([id]) => Number(id));
+    .map(([id]) => id);
   const watching = continueItems(getProgressState()).map((it) => it.postId);
   return [...new Set([...watching, ...list])].slice(0, MAX_SHOWS);
 }

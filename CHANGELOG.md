@@ -3,6 +3,16 @@
 All notable changes to KintounTV. Versions follow [Semantic Versioning](https://semver.org);
 `npm run release` publishes the section matching the version in `package.json`.
 
+## 1.6.0 — 2026-12-02
+
+- **Continue Watching works again** and loads quickly, showing the right episode for each title.
+- **Cleaner player:** only the six most reliable streaming sources are offered (ReAnime, AniWaves,
+  KickAssAnime, Ani.pm, AniKoto, AnimeGG), shown in a single scrollable row, with automatic
+  fallback to the next one if a source fails. Checked across several different anime.
+- **Watch order is back** on title pages, listing prequels, sequels, side stories and movies.
+- **Downloads fixed** on Windows and Android (sources that need a referer now download correctly).
+- **Android app rebuilt** with the fixes above.
+
 ## 1.5.4 — 2026-10-27
 
 - **Downloads play offline reliably:** the player now asks for each piece of a downloaded episode

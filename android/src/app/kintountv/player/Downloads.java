@@ -9,6 +9,7 @@ import android.webkit.WebResourceResponse;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -16,7 +17,6 @@ import java.io.FileOutputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -24,8 +24,8 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -49,10 +49,13 @@ import java.util.regex.Pattern;
  * removed with the app. {@link DownloadService} keeps the process alive while something downloads.
  */
 final class Downloads {
+
     interface Resolver {
+        /** {"list":[{"id","lang","name"}, ...]} of servers for an episode, as JSON. */
         String servers(String postId, String episodeId) throws Exception;
 
-        String link(String postId, String serverId) throws Exception;
+        /** {url, referer} for a server id from servers(); referer may be "" when none is needed. */
+        String[] link(String postId, String serverId) throws Exception;
     }
 
     private static final int WORKERS = 4;
@@ -60,7 +63,6 @@ final class Downloads {
     private static final int MAX_SEGMENT = 64 << 20;
     private static final Pattern SAFE = Pattern.compile("[^A-Za-z0-9_-]+");
     private static final Pattern RESOLUTION = Pattern.compile("RESOLUTION=\\d+x(\\d+)");
-    private static final Pattern RANGE = Pattern.compile("bytes=(\\d*)-(\\d*)");
 
     static final class Job {
         String id, postId, title = "", poster = "", episodeId, number = "", name = "", lang, status = "queued", error;
@@ -107,10 +109,12 @@ final class Downloads {
     private static final class Segment {
         final String url;
         final double duration;
+        final String referer; // Referer header the CDN requires; "" when none is needed
 
-        Segment(String url, double duration) {
+        Segment(String url, double duration, String referer) {
             this.url = url;
             this.duration = duration;
+            this.referer = referer;
         }
     }
 
@@ -158,7 +162,6 @@ final class Downloads {
     }
 
     // ---- state ------------------------------------------------------------------------------------
-
     private static String safeId(String s) {
         return SAFE.matcher(s).replaceAll("_");
     }
@@ -276,13 +279,12 @@ final class Downloads {
                     else deleteDir(new File(dir, id));
                     break;
             }
+            saveLocked();
+            startWorker();
         }
-        saveLocked();
-        startWorker();
     }
 
     // ---- worker -----------------------------------------------------------------------------------
-
     private void startWorker() {
         if (resolver == null || !hasQueued()) return;
         if (worker == null || !worker.isAlive()) {
@@ -364,7 +366,8 @@ final class Downloads {
             durations.clear();
         }
         long size = parts.isEmpty() ? 0 : parts.get(parts.size() - 1)[0] + parts.get(parts.size() - 1)[1];
-        try (RandomAccessFile f = new RandomAccessFile(new File(jobDir, "video.ts"), "rw")) {
+        File videoFile = new File(jobDir, "video.ts");
+        try (java.io.RandomAccessFile f = new java.io.RandomAccessFile(videoFile, "rw")) {
             f.setLength(size);
             f.seek(size);
             synchronized (this) {
@@ -380,7 +383,6 @@ final class Downloads {
                 for (double d : durations) j.duration += d;
             }
             // A sliding window: WORKERS requests in flight, written to the file in order as they land.
-            // (Net's 20 s read timeout gives up on a stalled transfer; the retry usually flows.)
             List<Segment> segs = r.segments;
             boolean refreshed = false;
             ArrayDeque<Future<byte[]>> window = new ArrayDeque<>();
@@ -389,10 +391,11 @@ final class Downloads {
                 while (next < segs.size()) {
                     for (; launch < segs.size() && launch - next < WORKERS; launch++) {
                         final String url = segs.get(launch).url;
+                        final String referer = segs.get(launch).referer;
                         window.add(fetchers.submit(new Callable<byte[]>() {
                             @Override
                             public byte[] call() throws Exception {
-                                return fetchSegment(url);
+                                return fetchSegment(url, referer);
                             }
                         }));
                     }
@@ -472,7 +475,8 @@ final class Downloads {
             JSONObject s = list.optJSONObject(i);
             if (s == null || !j.lang.equals(s.optString("lang")) || !tried.add(s.optString("id"))) continue;
             try {
-                return pickRendition(res.link(j.postId, s.optString("id")), j.quality, height);
+                String[] link = res.link(j.postId, s.optString("id"));
+                return pickRendition(link[0], link.length > 1 ? link[1] : "", j.quality, height);
             } catch (Exception e) {
                 last = e;
             }
@@ -480,9 +484,9 @@ final class Downloads {
         throw last;
     }
 
-    private static Rendition pickRendition(String master, int quality, int exact) throws Exception {
+    private static Rendition pickRendition(String master, String referer, int quality, int exact) throws Exception {
         URL base = new URL(master);
-        List<String> lines = fetchPlaylist(master);
+        List<String> lines = fetchPlaylist(master, referer);
         List<String> uris = new ArrayList<>();
         final List<Integer> heights = new ArrayList<>();
         for (int i = 0; i + 1 < lines.size(); i++) {
@@ -492,7 +496,7 @@ final class Downloads {
             heights.add(m.find() ? Integer.parseInt(m.group(1)) : 0);
             uris.add(new URL(base, lines.get(i + 1)).toString());
         }
-        if (uris.isEmpty()) return new Rendition(parseMedia(base, lines), 0);
+        if (uris.isEmpty()) return new Rendition(parseMedia(base, lines, referer), 0);
         Integer[] order = new Integer[uris.size()];
         for (int i = 0; i < order.length; i++) order[i] = i;
         Arrays.sort(order, new Comparator<Integer>() {
@@ -510,10 +514,10 @@ final class Downloads {
             }
         }
         String media = uris.get(pick);
-        return new Rendition(parseMedia(new URL(media), fetchPlaylist(media)), heights.get(pick));
+        return new Rendition(parseMedia(new URL(media), fetchPlaylist(media, referer), referer), heights.get(pick));
     }
 
-    private static List<Segment> parseMedia(URL base, List<String> lines) throws Exception {
+    private static List<Segment> parseMedia(URL base, List<String> lines, String referer) throws Exception {
         List<Segment> segs = new ArrayList<>();
         double dur = 0;
         for (String l : lines) {
@@ -528,7 +532,7 @@ final class Downloads {
                     dur = 0;
                 }
             } else if (!l.isEmpty() && !l.startsWith("#")) {
-                segs.add(new Segment(new URL(base, l).toString(), dur));
+                segs.add(new Segment(new URL(base, l).toString(), dur, referer));
                 dur = 0;
             }
         }
@@ -536,9 +540,10 @@ final class Downloads {
         return segs;
     }
 
-    private static List<String> fetchPlaylist(String url) throws Exception {
+    private static List<String> fetchPlaylist(String url, String referer) throws Exception {
         Map<String, String> h = new HashMap<>();
         h.put("User-Agent", LocalServer.BROWSER_UA);
+        if (referer != null && !referer.isEmpty()) h.put("Referer", referer);
         HttpURLConnection c;
         try {
             c = Net.open("GET", url, h, null);
@@ -555,10 +560,11 @@ final class Downloads {
         }
     }
 
-    private byte[] fetchSegment(String url) throws Exception {
+    private byte[] fetchSegment(String url, String referer) throws Exception {
         Exception last = null;
         Map<String, String> h = new HashMap<>();
         h.put("User-Agent", LocalServer.BROWSER_UA);
+        if (referer != null && !referer.isEmpty()) h.put("Referer", referer);
         for (int attempt = 0; attempt < TRIES; attempt++) {
             if (stopCurrent) throw new Stopped();
             if (attempt > 0) Thread.sleep(attempt * 2000L);
@@ -579,7 +585,6 @@ final class Downloads {
     }
 
     // ---- files ------------------------------------------------------------------------------------
-
     private static byte[] readLimited(InputStream in, int max) throws IOException {
         try (InputStream s = in; ByteArrayOutputStream out = new ByteArrayOutputStream(1 << 20)) {
             byte[] buf = new byte[65536];
@@ -652,7 +657,6 @@ final class Downloads {
     }
 
     // ---- HTTP ---------------------------------------------------------------------------------------
-
     WebResourceResponse handle(String path, Uri url, Map<String, String> headers) throws Exception {
         switch (path) {
             case "/downloads/list":
@@ -683,7 +687,7 @@ final class Downloads {
                 return LocalServer.json(200, snapshot().toString());
             }
             default:
-                if (path.startsWith("/downloads/media/")) return media(path.substring("/downloads/media/".length()), headers);
+                if (path.startsWith("/downloads/media/")) return media(path.substring("/downloads/media/".length()));
                 return LocalServer.json(404, LocalServer.error("not found"));
         }
     }
@@ -699,20 +703,20 @@ final class Downloads {
      * playlist is generated from parts.json, so earlier downloads play this way too. video.ts itself
      * (with Range) stays available.
      */
-    private WebResourceResponse media(String rest, Map<String, String> headers) throws IOException {
+    private WebResourceResponse media(String rest) throws IOException {
         int slash = rest.indexOf('/');
         String id = slash > 0 ? Uri.decode(rest.substring(0, slash)) : "";
         String name = slash > 0 ? rest.substring(slash + 1) : "";
         if (id.isEmpty() || !id.equals(safeId(id))) return LocalServer.json(404, LocalServer.error("not found"));
         File jobDir = new File(dir, id);
+        List<long[]> parts = new ArrayList<>();
+        List<Double> durations = new ArrayList<>();
+        readParts(jobDir, parts, durations);
         if (name.equals("index.m3u8") || (name.startsWith("seg/") && name.endsWith(".ts"))) {
-            List<long[]> parts = new ArrayList<>();
-            List<Double> durations = new ArrayList<>();
-            readParts(jobDir, parts, durations);
-            Map<String, String> out = new HashMap<>();
-            out.put("Cache-Control", "no-store");
+            if (parts.isEmpty()) return LocalServer.json(404, LocalServer.error("not found"));
             if (name.equals("index.m3u8")) {
-                if (parts.isEmpty()) return LocalServer.json(404, LocalServer.error("not found"));
+                Map<String, String> out = new HashMap<>();
+                out.put("Cache-Control", "no-store");
                 double longest = 1;
                 for (double d : durations) longest = Math.max(longest, d);
                 StringBuilder b = new StringBuilder("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n");
@@ -722,7 +726,7 @@ final class Downloads {
                 }
                 b.append("#EXT-X-ENDLIST\n");
                 return new WebResourceResponse("application/vnd.apple.mpegurl", "utf-8", 200, "OK", out,
-                        new java.io.ByteArrayInputStream(b.toString().getBytes(StandardCharsets.UTF_8)));
+                        new ByteArrayInputStream(b.toString().getBytes(StandardCharsets.UTF_8)));
             }
             int n;
             try {
@@ -740,45 +744,12 @@ final class Downloads {
                 if (k <= 0) break;
                 skipped += k;
             }
+            Map<String, String> out = new HashMap<>();
+            out.put("Cache-Control", "no-store");
             out.put("Content-Length", String.valueOf(p[1]));
             return new WebResourceResponse("video/mp2t", null, 200, "OK", out, new Limited(in, p[1]));
         }
-        if (!name.equals("video.ts")) return LocalServer.json(404, LocalServer.error("not found"));
-        File f = new File(jobDir, name);
-        if (!f.isFile()) return LocalServer.json(404, LocalServer.error("not found"));
-        Map<String, String> out = new HashMap<>();
-        out.put("Cache-Control", "no-store");
-        out.put("Accept-Ranges", "bytes");
-        long length = f.length();
-        String range = headers == null ? null : headers.get("Range");
-        if (range == null) range = headers == null ? null : headers.get("range");
-        Matcher m = range == null ? null : RANGE.matcher(range.trim());
-        if (m == null || !m.matches() || (m.group(1).isEmpty() && m.group(2).isEmpty())) {
-            out.put("Content-Length", String.valueOf(length));
-            return new WebResourceResponse("video/mp2t", null, 200, "OK", out, new FileInputStream(f));
-        }
-        long start, end;
-        if (m.group(1).isEmpty()) { // suffix range: the last N bytes
-            start = Math.max(0, length - Long.parseLong(m.group(2)));
-            end = length - 1;
-        } else {
-            start = Long.parseLong(m.group(1));
-            end = m.group(2).isEmpty() ? length - 1 : Math.min(length - 1, Long.parseLong(m.group(2)));
-        }
-        if (start > end || start >= length) {
-            out.put("Content-Range", "bytes */" + length);
-            return new WebResourceResponse("video/mp2t", null, 416, "Range Not Satisfiable", out, new java.io.ByteArrayInputStream(new byte[0]));
-        }
-        FileInputStream in = new FileInputStream(f);
-        long skipped = 0;
-        while (skipped < start) {
-            long n = in.skip(start - skipped);
-            if (n <= 0) break;
-            skipped += n;
-        }
-        out.put("Content-Range", "bytes " + start + "-" + end + "/" + length);
-        out.put("Content-Length", String.valueOf(end - start + 1));
-        return new WebResourceResponse("video/mp2t", null, 206, "Partial Content", out, new Limited(in, end - start + 1));
+        return LocalServer.json(404, LocalServer.error("not found"));
     }
 
     /** Reads at most `left` bytes of the wrapped stream. */

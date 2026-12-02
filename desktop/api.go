@@ -1,100 +1,48 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"io"
 	"net/http"
-	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-const (
-	upstreamBase = "https://anilab2.amdapi.click/api/"
-	apiCacheTTL  = 3 * time.Minute
-	apiCacheMax  = 256
-	maxPostBody  = 64 << 10
-)
+// Anivexa API (https://github.com/walterwhite-69/Anivexa-API), self-hosted — see anivexa-api/
+// in the repo root. Episode lists and watch links only; catalog data comes from AniList
+// GraphQL client-side (src/api.ts), not through this proxy.
+var upstreamBase = envOr("ANIVEXA_API_BASE", "http://localhost:4000/")
 
-// Mirrors UPSTREAM_HEADERS in ../upstream.mjs.
-var upstreamHeaders = map[string]string{
-	"Accept":       "application/json",
-	"Content-Type": "application/json",
-	"os-version":   "34",
-	"app-id":       "com.xo.anilab",
-	"app-version":  "105",
-	"os-id":        "",
+func init() {
+	if !strings.HasSuffix(upstreamBase, "/") {
+		upstreamBase += "/"
+	}
 }
 
-// Mirrors ALLOWED_ENDPOINTS in ../upstream.mjs.
-var allowedEndpoints = map[string]bool{
-	"home": true, "config": true, "categories": true, "category": true,
-	"latest": true, "post": true, "search": true, "list": true,
-}
-
-var upstreamClient = &http.Client{Timeout: 20 * time.Second}
+var upstreamClient = &http.Client{Timeout: 25 * time.Second}
 
 func proxyAPI(rw http.ResponseWriter, r *http.Request, cache *apiCache) {
-	endpoint := strings.TrimPrefix(r.URL.Path, "/api/")
-	if !allowedEndpoints[endpoint] || (r.Method != http.MethodGet && r.Method != http.MethodPost) {
-		http.Error(rw, `{"error":"not found"}`, http.StatusNotFound)
+	if r.Method != http.MethodGet {
+		http.Error(rw, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
 		return
 	}
-	target := upstreamBase + endpoint
+	upstreamPath := strings.TrimPrefix(r.URL.Path, "/api/")
+	target := upstreamBase + upstreamPath
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
 
-	// My List arrives as GET list?page=N&ids=1,2,3 (the Android app can't read intercepted POST
-	// bodies); the upstream wants POST list?page=N with {"ids":[...]}. Mirrors listAsPost in ../upstream.mjs.
-	method := r.Method
-	var listBody []byte
-	if endpoint == "list" && r.Method == http.MethodGet {
-		ids := []int{}
-		for _, s := range strings.Split(r.URL.Query().Get("ids"), ",") {
-			if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil && n > 0 {
-				ids = append(ids, n)
-			}
-		}
-		listBody, _ = json.Marshal(map[string][]int{"ids": ids})
-		page := r.URL.Query().Get("page")
-		if page == "" {
-			page = "1"
-		}
-		target = upstreamBase + "list?page=" + url.QueryEscape(page)
-		method = http.MethodPost
+	if e, ok := cache.get(target); ok {
+		writeAPI(rw, e.status, e.contentType, e.body)
+		return
 	}
 
-	if method == http.MethodGet {
-		if e, ok := cache.get(target); ok {
-			writeAPI(rw, e.status, e.contentType, e.body)
-			return
-		}
-	}
-
-	var body io.Reader
-	if listBody != nil {
-		body = bytes.NewReader(listBody)
-	} else if r.Method == http.MethodPost {
-		data, err := io.ReadAll(io.LimitReader(r.Body, maxPostBody+1))
-		if err != nil || len(data) > maxPostBody {
-			http.Error(rw, "request too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		body = bytes.NewReader(data)
-	}
-
-	req, err := http.NewRequestWithContext(r.Context(), method, target, body)
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil)
 	if err != nil {
 		http.Error(rw, err.Error(), http.StatusBadRequest)
 		return
 	}
-	for k, v := range upstreamHeaders {
-		req.Header.Set(k, v)
-	}
+	req.Header.Set("Accept", "application/json")
 	res, err := upstreamClient.Do(req)
 	if err != nil {
 		http.Error(rw, `{"error":"upstream unreachable"}`, http.StatusBadGateway)
@@ -107,7 +55,7 @@ func proxyAPI(rw http.ResponseWriter, r *http.Request, cache *apiCache) {
 		return
 	}
 	contentType := res.Header.Get("Content-Type")
-	if method == http.MethodGet && res.StatusCode == http.StatusOK {
+	if res.StatusCode == http.StatusOK {
 		cache.put(target, apiEntry{status: res.StatusCode, contentType: contentType, body: data, at: time.Now()})
 	}
 	writeAPI(rw, res.StatusCode, contentType, data)
@@ -130,8 +78,7 @@ type apiEntry struct {
 	at          time.Time
 }
 
-// apiCache keeps successful GET responses for a few minutes. The upstream marks them no-cache,
-// so without this every back-navigation would hit the network again.
+// apiCache keeps successful GET responses for a few minutes.
 type apiCache struct {
 	mu      sync.Mutex
 	entries map[string]apiEntry
@@ -143,7 +90,7 @@ func (c *apiCache) get(key string) (apiEntry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.entries[key]
-	if !ok || time.Since(e.at) > apiCacheTTL {
+	if !ok || time.Since(e.at) > 3*time.Minute {
 		delete(c.entries, key)
 		return apiEntry{}, false
 	}
@@ -153,9 +100,9 @@ func (c *apiCache) get(key string) (apiEntry, bool) {
 func (c *apiCache) put(key string, e apiEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.entries) >= apiCacheMax {
+	if len(c.entries) >= 256 {
 		for k, v := range c.entries {
-			if time.Since(v.at) > apiCacheTTL || len(c.entries) >= apiCacheMax {
+			if time.Since(v.at) > 3*time.Minute || len(c.entries) >= 256 {
 				delete(c.entries, k)
 			}
 		}

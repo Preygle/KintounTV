@@ -19,10 +19,10 @@ interface List {
 
 const LIST_TTL = 30 * 60000;
 const PARALLEL = 6;
-const lists = new Map<number, List>();
+const lists = new Map<string, List>();
 const inFlight = new Map<string, Promise<void>>();
 
-function listOf(id: number): List {
+function listOf(id: string): List {
   const hit = lists.get(id);
   if (hit && Date.now() - hit.at < LIST_TTL) return hit;
   const fresh: List = { pages: new Map(), top: 0, end: null, at: Date.now() };
@@ -31,14 +31,14 @@ function listOf(id: number): List {
 }
 
 /** The list's titles in order, up to the first page not loaded yet. */
-function postsOf(id: number): Post[] {
+function postsOf(id: string): Post[] {
   const list = listOf(id);
   const out: Post[] = [];
   for (let n = 1; list.pages.has(n); n++) out.push(...list.pages.get(n)!);
   return out;
 }
 
-function isDone(id: number): boolean {
+function isDone(id: string): boolean {
   const list = listOf(id);
   if (list.end === null) return false;
   for (let n = 1; n < list.end; n++) if (!list.pages.has(n)) return false;
@@ -46,14 +46,14 @@ function isDone(id: number): boolean {
 }
 
 /** The next page worth requesting: a gap left by a failed request, else the page after the last. */
-function wantedPage(id: number): number | null {
+function wantedPage(id: string): number | null {
   const list = listOf(id);
   const limit = list.end ?? list.top + 2;
   for (let n = 1; n < limit; n++) if (!list.pages.has(n) && !inFlight.has(`${id}:${n}`)) return n;
   return null;
 }
 
-function fetchPage(id: number, n: number): Promise<void> {
+function fetchPage(id: string, n: number): Promise<void> {
   const key = `${id}:${n}`;
   let p = inFlight.get(key);
   if (!p) {
@@ -81,7 +81,7 @@ export interface TagResults {
 }
 
 /** tags: each tag is one category, possibly listed under several catalog ids. */
-export function useTagResults(tags: number[][], mode: MatchMode): TagResults {
+export function useTagResults(tags: string[][], mode: MatchMode): TagResults {
   const key = JSON.stringify([tags, mode]);
   const catIds = [...new Set(tags.flat())];
   const readAll = mode === "all" && tags.length > 1;
@@ -97,7 +97,7 @@ export function useTagResults(tags: number[][], mode: MatchMode): TagResults {
     setError(null);
     let active = 0;
     let failed = false;
-    const start = (id: number, n: number, then: () => void) => {
+    const start = (id: string, n: number, then: () => void) => {
       active++;
       fetchPage(id, n).then(
         () => {
@@ -145,7 +145,7 @@ export function useTagResults(tags: number[][], mode: MatchMode): TagResults {
       }
       if (!active) {
         // Pages already being fetched for an earlier search: wait for them, then carry on.
-        const shared = [...inFlight].filter(([k]) => catIds.includes(Number(k.split(":")[0]))).map(([, p]) => p);
+        const shared = [...inFlight].filter(([k]) => catIds.includes(k.split(":")[0])).map(([, p]) => p);
         if (shared.length) {
           active++;
           Promise.allSettled(shared).then(() => {
@@ -172,17 +172,17 @@ export function useTagResults(tags: number[][], mode: MatchMode): TagResults {
   }, [key, load]);
 
   // Rank and combine what has been read so far.
-  const position = new Map<number, Map<number, number>>(); // catId -> postId -> index
-  const posts = new Map<number, Post>();
+  const position = new Map<string, Map<string, number>>(); // catId -> postId -> index
+  const posts = new Map<string, Post>();
   for (const id of catIds) {
-    const m = new Map<number, number>();
+    const m = new Map<string, number>();
     postsOf(id).forEach((p, i) => {
       if (!m.has(p.id)) m.set(p.id, i);
       posts.set(p.id, p);
     });
     position.set(id, m);
   }
-  const rankInTag = (tag: number[], postId: number) => Math.min(...tag.map((id) => position.get(id)?.get(postId) ?? Infinity));
+  const rankInTag = (tag: string[], postId: string) => Math.min(...tag.map((id) => position.get(id)?.get(postId) ?? Infinity));
   const scored: { post: Post; score: number }[] = [];
   for (const post of posts.values()) {
     const ranks = tags.map((tag) => rankInTag(tag, post.id));
@@ -192,7 +192,7 @@ export function useTagResults(tags: number[][], mode: MatchMode): TagResults {
       scored.push({ post, score: Math.min(...ranks) });
     }
   }
-  scored.sort((a, b) => a.score - b.score || a.post.id - b.post.id);
+  scored.sort((a, b) => a.score - b.score || String(a.post.id).localeCompare(String(b.post.id)));
 
   return {
     items: scored.map((s) => s.post),

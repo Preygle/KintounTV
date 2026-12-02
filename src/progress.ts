@@ -93,9 +93,9 @@ const subscribe = (l: () => void) => {
   };
 };
 
-const keyOf = (postId: number | string, episodeId: string) => `${postId}:${episodeId}`;
+const keyOf = (postId: string | string, episodeId: string) => `${postId}:${episodeId}`;
 
-export function setSeriesInfo(postId: number, info: SeriesInfo) {
+export function setSeriesInfo(postId: string, info: SeriesInfo) {
   const current = progress.series[postId];
   if (current?.title === info.title && current?.poster === info.poster) return;
   progress = { ...progress, series: { ...progress.series, [postId]: info } };
@@ -103,7 +103,7 @@ export function setSeriesInfo(postId: number, info: SeriesInfo) {
   notify();
 }
 
-export function saveProgress(postId: number, episode: EpisodeRef, t: number, d: number, next?: EpisodeRef, thumb?: string) {
+export function saveProgress(postId: string, episode: EpisodeRef, t: number, d: number, next?: EpisodeRef, thumb?: string) {
   const key = keyOf(postId, episode.id);
   const episodes = { ...progress.episodes, [key]: { t, d, at: Date.now(), n: episode.number, name: episode.name } };
   const keys = Object.keys(episodes);
@@ -130,21 +130,21 @@ export function saveProgress(postId: number, episode: EpisodeRef, t: number, d: 
   notify();
 }
 
-export function getProgress(postId: number, episodeId: string): HistoryEntry | undefined {
+export function getProgress(postId: string, episodeId: string): HistoryEntry | undefined {
   return progress.episodes[keyOf(postId, episodeId)];
 }
 
-export function thumbFor(postId: number | string, episodeId: string): string | undefined {
+export function thumbFor(postId: string | string, episodeId: string): string | undefined {
   return thumbs[keyOf(postId, episodeId)];
 }
 
-export function hideFromContinue(postId: number) {
+export function hideFromContinue(postId: string) {
   progress = { ...progress, hidden: { ...progress.hidden, [postId]: Date.now() } };
   save(PROGRESS_KEY, progress);
   notify();
 }
 
-export function removeHistoryEntry(postId: number, episodeId: string) {
+export function removeHistoryEntry(postId: string, episodeId: string) {
   const key = keyOf(postId, episodeId);
   const episodes = { ...progress.episodes };
   delete episodes[key];
@@ -218,7 +218,7 @@ export function replaceProgress(next: ProgressData) {
 }
 
 export interface ContinueItem {
-  postId: number;
+  postId: string;
   title: string;
   poster?: string;
   episode: EpisodeRef; // what the card resumes
@@ -241,7 +241,7 @@ export function continueItems(data: ProgressData): ContinueItem[] {
     const finished = entry.d > 0 && entry.t / entry.d >= WATCHED_RATIO;
     if (finished && !last.next) continue;
     items.push({
-      postId: Number(postId),
+      postId: postId,
       title: series.title,
       poster: series.poster,
       episode: finished && last.next ? last.next : { id: last.ep, number: last.number, name: entry.name },
@@ -256,7 +256,7 @@ export function continueItems(data: ProgressData): ContinueItem[] {
 }
 
 export interface HistoryItem extends HistoryEntry {
-  postId: number;
+  postId: string;
   episodeId: string;
   title: string;
   poster?: string;
@@ -270,7 +270,7 @@ export function historyItems(data: ProgressData): HistoryItem[] {
       const postId = key.slice(0, sep);
       const episodeId = key.slice(sep + 1);
       const series = data.series[postId];
-      return { ...e, postId: Number(postId), episodeId, title: series?.title ?? "", poster: series?.poster, thumb: thumbFor(postId, episodeId) };
+      return { ...e, postId: postId, episodeId, title: series?.title ?? "", poster: series?.poster, thumb: thumbFor(postId, episodeId) };
     })
     .filter((h) => h.title && h.n)
     .sort((a, b) => b.at - a.at);

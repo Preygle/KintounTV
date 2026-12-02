@@ -92,6 +92,7 @@ type part struct {
 type segment struct {
 	url      string
 	duration float64
+	referer  string // Referer header the CDN requires; empty when none is needed
 }
 
 type downloader struct {
@@ -352,10 +353,10 @@ func (d *downloader) run(ctx context.Context, j *download) error {
 		for ; launch < len(segs) && launch-next < segmentWorkers; launch++ {
 			ch := make(chan result, 1)
 			pending[launch] = ch
-			go func(url string) {
-				body, err := fetchSegment(ctx, url)
+			go func(url, referer string) {
+				body, err := fetchSegment(ctx, url, referer)
 				ch <- result{body, err}
-			}(segs[launch].url)
+			}(segs[launch].url, segs[launch].referer)
 		}
 		var r result
 		select {
@@ -424,12 +425,12 @@ func (d *downloader) resolve(ctx context.Context, j *download, height int) ([]se
 			continue
 		}
 		tried[s.ID] = true
-		link, err := d.streams.link(ctx, j.PostID, s.ID)
+		link, referer, err := d.streams.link(ctx, j.PostID, s.ID)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		segs, h, err := pickRendition(ctx, link, j.Quality, height)
+		segs, h, err := pickRendition(ctx, link, referer, j.Quality, height)
 		if err != nil {
 			lastErr = err
 			continue
@@ -441,9 +442,9 @@ func (d *downloader) resolve(ctx context.Context, j *download, height int) ([]se
 
 var resolutionAttr = regexp.MustCompile(`RESOLUTION=\d+x(\d+)`)
 
-func pickRendition(ctx context.Context, master string, quality, exact int) ([]segment, int, error) {
+func pickRendition(ctx context.Context, master, referer string, quality, exact int) ([]segment, int, error) {
 	base, _ := url.Parse(master)
-	lines, err := fetchPlaylist(ctx, master)
+	lines, err := fetchPlaylist(ctx, master, referer)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -464,7 +465,7 @@ func pickRendition(ctx context.Context, master string, quality, exact int) ([]se
 		}
 	}
 	if len(variants) == 0 {
-		segs, err := parseMedia(base, lines)
+		segs, err := parseMedia(base, lines, referer)
 		return segs, 0, err
 	}
 	sort.Slice(variants, func(a, b int) bool { return variants[a].height > variants[b].height })
@@ -476,15 +477,15 @@ func pickRendition(ctx context.Context, master string, quality, exact int) ([]se
 		}
 	}
 	media, _ := url.Parse(pick.uri)
-	lines, err = fetchPlaylist(ctx, pick.uri)
+	lines, err = fetchPlaylist(ctx, pick.uri, referer)
 	if err != nil {
 		return nil, 0, err
 	}
-	segs, err := parseMedia(media, lines)
+	segs, err := parseMedia(media, lines, referer)
 	return segs, pick.height, err
 }
 
-func parseMedia(base *url.URL, lines []string) ([]segment, error) {
+func parseMedia(base *url.URL, lines []string, referer string) ([]segment, error) {
 	var segs []segment
 	dur := 0.0
 	for _, l := range lines {
@@ -499,7 +500,7 @@ func parseMedia(base *url.URL, lines []string) ([]segment, error) {
 			if err != nil {
 				return nil, err
 			}
-			segs = append(segs, segment{u.String(), dur})
+			segs = append(segs, segment{u.String(), dur, referer})
 			dur = 0
 		}
 	}
@@ -509,8 +510,12 @@ func parseMedia(base *url.URL, lines []string) ([]segment, error) {
 	return segs, nil
 }
 
-func fetchPlaylist(ctx context.Context, target string) ([]string, error) {
-	data, err := fetchBytes(ctx, target, map[string]string{"User-Agent": browserUA})
+func fetchPlaylist(ctx context.Context, target, referer string) ([]string, error) {
+	headers := map[string]string{"User-Agent": browserUA}
+	if referer != "" {
+		headers["Referer"] = referer
+	}
+	data, err := fetchBytes(ctx, target, headers)
 	if err != nil {
 		return nil, fmt.Errorf("could not load the video playlist: %w", err)
 	}
@@ -523,7 +528,7 @@ func fetchPlaylist(ctx context.Context, target string) ([]string, error) {
 	return lines, nil
 }
 
-func fetchSegment(ctx context.Context, target string) ([]byte, error) {
+func fetchSegment(ctx context.Context, target, referer string) ([]byte, error) {
 	var last error
 	for attempt := 0; attempt < segmentTries; attempt++ {
 		if attempt > 0 {
@@ -544,6 +549,9 @@ func fetchSegment(ctx context.Context, target string) ([]byte, error) {
 				return nil, err
 			}
 			req.Header.Set("User-Agent", browserUA)
+			if referer != "" {
+				req.Header.Set("Referer", referer)
+			}
 			res, err := doWithRetry(req)
 			if err != nil {
 				return nil, err

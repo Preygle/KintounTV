@@ -12,7 +12,7 @@ import { ContinueWatchingRow } from "../WatchCards";
 const HERO_SLIDES = 5;
 const HERO_INTERVAL = 9000;
 
-function HeroSlide({ id, active }: { id: number; active: boolean }) {
+function HeroSlide({ id, active }: { id: string; active: boolean }) {
   const { data: post } = useAsync(() => api.post(id), [id]);
   const banner = useBanner(id, post?.title, !!post);
   const inList = useMyList().includes(id);
@@ -56,7 +56,7 @@ function HeroSlide({ id, active }: { id: number; active: boolean }) {
   );
 }
 
-function Hero({ ids }: { ids: number[] }) {
+function Hero({ ids }: { ids: string[] }) {
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const count = ids.length;
@@ -121,8 +121,8 @@ function Trending({ title, posts }: { title: string; posts: Post[] }) {
   );
 }
 
-function heroIds(data: HomeResponse): number[] {
-  const ids = [data.featured?.id, ...(data.sections[0]?.posts ?? []).map((p) => p.id)].filter((id): id is number => id != null);
+function heroIds(data: HomeResponse): string[] {
+  const ids = [data.featured?.id, ...(data.sections[0]?.posts ?? []).map((p) => p.id)].filter((id): id is string => !!id);
   return [...new Set(ids)].slice(0, HERO_SLIDES);
 }
 

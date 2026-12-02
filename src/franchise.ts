@@ -5,14 +5,14 @@
 import { api, type PostDetail } from "./api";
 
 export interface FranchiseNode {
-  id: number;
+  id: string;
   title: string;
   type: string | null; // TV, ONA, Movie, OVA, Special, ...
   premiered: string | null; // "Spring 2013"
   status: string | null;
   runtime: string | null; // "24m"
   poster: string;
-  links: { id: number; label: string }[];
+  links: { id: string; label: string }[];
   loaded: boolean; // false: its details failed to load; only the poster and relation are known
 }
 
@@ -59,13 +59,13 @@ function toNode(p: PostDetail): FranchiseNode {
 }
 
 /** Crawls the relations of `start` into a graph of up to MAX_TITLES titles. */
-export function crawlFranchise(start: PostDetail, load: (id: number) => Promise<PostDetail> = api.post): Promise<Map<number, FranchiseNode>> {
-  const nodes = new Map<number, FranchiseNode>();
-  const hints = new Map<number, { poster: string; label: string }>(); // for titles that fail to load
-  const follow = new Set([start.id]);
-  const expanded = new Set<number>();
-  const queued = new Set([start.id]);
-  const queue: number[] = [];
+export function crawlFranchise(start: PostDetail, load: (id: string) => Promise<PostDetail> = api.post): Promise<Map<string, FranchiseNode>> {
+  const nodes = new Map<string, FranchiseNode>();
+  const hints = new Map<string, { poster: string; label: string }>(); // for titles that fail to load
+  const follow = new Set<string>([start.id]);
+  const expanded = new Set<string>();
+  const queued = new Set<string>([start.id]);
+  const queue: string[] = [];
 
   const expand = (node: FranchiseNode) => {
     if (expanded.has(node.id) || !follow.has(node.id)) return;
@@ -125,10 +125,10 @@ function dateKey(node: FranchiseNode): number {
   return Number(m[2]) * 4 + (m[1] ? SEASONS.indexOf(m[1].toLowerCase()) : 0);
 }
 
-const byDate = (a: FranchiseNode, b: FranchiseNode) => dateKey(a) - dateKey(b) || a.id - b.id;
+const byDate = (a: FranchiseNode, b: FranchiseNode) => dateKey(a) - dateKey(b) || String(a.id).localeCompare(String(b.id));
 
 /** The relation `from` declares to `to`, if any. */
-function relation(from: FranchiseNode, to: number): string | undefined {
+function relation(from: FranchiseNode, to: string): string | undefined {
   return from.links.find((l) => l.id === to)?.label;
 }
 
@@ -141,15 +141,15 @@ function relationBetween(from: FranchiseNode, to: FranchiseNode): string | undef
 }
 
 /** Lays the graph out as watch-order steps with their extras. */
-export function layoutFranchise(nodes: Map<number, FranchiseNode>, startId: number): Step[] {
-  const get = (id: number) => nodes.get(id)!;
+export function layoutFranchise(nodes: Map<string, FranchiseNode>, startId: string): Step[] {
+  const get = (id: string) => nodes.get(id)!;
   // Sequel/prequel edges, earlier -> later.
-  const after = new Map<number, Set<number>>();
-  const before = new Map<number, Set<number>>();
-  const edge = (a: number, b: number) => {
+  const after = new Map<string, Set<string>>();
+  const before = new Map<string, Set<string>>();
+  const edge = (a: string, b: string) => {
     if (!nodes.has(a) || !nodes.has(b) || a === b) return;
-    (after.get(a) ?? after.set(a, new Set()).get(a)!).add(b);
-    (before.get(b) ?? before.set(b, new Set()).get(b)!).add(a);
+    (after.get(a) ?? after.set(a, new Set<string>()).get(a)!).add(b);
+    (before.get(b) ?? before.set(b, new Set<string>()).get(b)!).add(a);
   };
   // A later TV series filed as a "side story" of a TV series continues the story (Dragon Ball Super
   // and Daima are listed that way under Z), so it joins the line like a sequel.
@@ -173,11 +173,11 @@ export function layoutFranchise(nodes: Map<number, FranchiseNode>, startId: numb
   }
 
   // Sequel/prequel lines (connected components).
-  const lineOf = new Map<number, number[]>();
+  const lineOf = new Map<string, string[]>();
   for (const id of nodes.keys()) {
     if (lineOf.has(id)) continue;
-    const line: number[] = [];
-    const stack = [id];
+    const line: string[] = [];
+    const stack: string[] = [id];
     while (stack.length) {
       const x = stack.pop()!;
       if (lineOf.has(x)) continue;
@@ -189,7 +189,7 @@ export function layoutFranchise(nodes: Map<number, FranchiseNode>, startId: numb
 
   // The main line: the one holding this title if it has a series in it (a movie or OVA page shows
   // its parent's line), else the line with the most series.
-  const seriesCount = (line: number[]) => line.filter((id) => isSeries(get(id))).length;
+  const seriesCount = (line: string[]) => line.filter((id) => isSeries(get(id))).length;
   const start = get(startId);
   let main = lineOf.get(startId)!;
   if (!seriesCount(main)) {
@@ -204,9 +204,9 @@ export function layoutFranchise(nodes: Map<number, FranchiseNode>, startId: numb
   const inMain = new Set(main);
   const parentInMain = start.links.find((l) => PARENT.has(l.label) && inMain.has(l.id))?.id;
   const anchorId = inMain.has(startId) ? startId : parentInMain;
-  const leadsTo = (from: number, target: number) => {
-    const seen = new Set<number>();
-    const stack = [from];
+  const leadsTo = (from: string, target: string) => {
+    const seen = new Set<string>();
+    const stack: string[] = [from];
     while (stack.length) {
       const x = stack.pop()!;
       if (x === target) return true;
@@ -216,7 +216,7 @@ export function layoutFranchise(nodes: Map<number, FranchiseNode>, startId: numb
     }
     return false;
   };
-  const dropped = new Set<number>();
+  const dropped = new Set<string>();
   for (const id of main) {
     for (const l of get(id).links) {
       if (l.label !== "Alternative Version" || !inMain.has(l.id)) continue;
@@ -229,7 +229,7 @@ export function layoutFranchise(nodes: Map<number, FranchiseNode>, startId: numb
     }
   }
   const sources = main.filter((id) => ![...(before.get(id) ?? [])].some((p) => inMain.has(p)));
-  const kept = new Set<number>();
+  const kept = new Set<string>();
   const stack = sources.filter((id) => !dropped.has(id));
   while (stack.length) {
     const x = stack.pop()!;
@@ -242,8 +242,8 @@ export function layoutFranchise(nodes: Map<number, FranchiseNode>, startId: numb
 
   // Watch order: sequels after prequels; parallel entries (a movie and the next season) by date.
   const waiting = new Map([...kept].map((id) => [id, [...(before.get(id) ?? [])].filter((p) => kept.has(p)).length]));
-  const ready = [...kept].filter((id) => !waiting.get(id));
-  const order: number[] = [];
+  const ready: string[] = [...kept].filter((id) => !waiting.get(id));
+  const order: string[] = [];
   while (ready.length) {
     ready.sort((x, y) => byDate(get(x), get(y)));
     const id = ready.shift()!;
@@ -259,7 +259,7 @@ export function layoutFranchise(nodes: Map<number, FranchiseNode>, startId: numb
   // Every other title goes under the latest step it's directly related to (a recap of seasons 1-3
   // after season 3)...
   const stepOf = new Map(order.map((id, i) => [id, i]));
-  const placed = new Map<number, { step: number; label: string; via: number | null }>();
+  const placed = new Map<string, { step: number; label: string; via: string | null }>();
   for (const node of nodes.values()) {
     if (stepOf.has(node.id)) continue;
     for (const [stepId, i] of stepOf) {
@@ -268,9 +268,9 @@ export function layoutFranchise(nodes: Map<number, FranchiseNode>, startId: numb
     }
   }
   // ...and titles linked only through those inherit their step, nearest first.
-  let frontier = [...placed.keys()];
+  let frontier: string[] = [...placed.keys()];
   while (frontier.length) {
-    const next: number[] = [];
+    const next: string[] = [];
     for (const viaId of frontier) {
       for (const node of nodes.values()) {
         if (stepOf.has(node.id) || placed.has(node.id)) continue;

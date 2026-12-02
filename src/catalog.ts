@@ -2,11 +2,11 @@
 // rating, format, genres and episode count are looked up per title as the card scrolls into view,
 // a few at a time, and cached on the device so revisits are instant.
 import { useEffect, useState } from "react";
-import { api, watchApi, type Featured } from "./api";
+import { api, type Featured } from "./api";
 import { bannerFor, cachedBanner } from "./skips";
 
 export interface PostMeta {
-  id: number;
+  id: string;
   title: string;
   type: string | null; // TV, Movie, OVA, ONA, Special
   score: number | null;
@@ -17,42 +17,34 @@ export interface PostMeta {
   runtime: string | null;
   age: string | null;
   poster: string;
+  episodeCount: number | null;
 }
 
 /** Genre filters offered on Home (Trending) and Search. */
 export const GENRES = ["All", "Action", "Adventure", "Comedy", "Drama", "Fantasy", "Romance", "Slice of Life"];
 
 const META_KEY = "kintoun.meta";
-const EPISODES_KEY = "kintoun.episodes";
 const META_TTL = 24 * 3600000;
-const EPISODES_TTL_AIRING = 3 * 3600000;
-const EPISODES_TTL = 7 * 24 * 3600000;
 const MAX_ENTRIES = 1500;
 
-function load<T>(key: string): Map<number, T> {
+function load<T>(key: string): Map<string, T> {
   try {
-    return new Map(Object.entries(JSON.parse(localStorage.getItem(key) ?? "{}") as Record<string, T>).map(([k, v]) => [Number(k), v]));
+    return new Map(Object.entries(JSON.parse(localStorage.getItem(key) ?? "{}") as Record<string, T>).map(([k, v]) => [String(k), v]));
   } catch {
     return new Map();
   }
 }
 
 const metas = load<{ m: PostMeta; at: number }>(META_KEY);
-const episodes = load<{ n: number; at: number; airing: boolean }>(EPISODES_KEY);
 let saveTimer = 0;
 function persist() {
   clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
-    for (const [key, map] of [
-      [META_KEY, metas],
-      [EPISODES_KEY, episodes],
-    ] as const) {
-      const recent = [...map.entries()].sort((a, b) => b[1].at - a[1].at).slice(0, MAX_ENTRIES);
-      try {
-        localStorage.setItem(key, JSON.stringify(Object.fromEntries(recent)));
-      } catch {
-        // storage full: the cache is only an optimisation
-      }
+    const recent = [...metas.entries()].sort((a, b) => b[1].at - a[1].at).slice(0, MAX_ENTRIES);
+    try {
+      localStorage.setItem(META_KEY, JSON.stringify(Object.fromEntries(recent)));
+    } catch {
+      // storage full: the cache is only an optimisation
     }
   }, 1000);
 }
@@ -73,7 +65,6 @@ function limiter(max: number) {
   };
 }
 const metaQueue = limiter(6);
-const episodeQueue = limiter(2);
 
 export function toMeta(p: Featured): PostMeta {
   const score = Number(p.score);
@@ -89,6 +80,7 @@ export function toMeta(p: Featured): PostMeta {
     runtime: p.runtime,
     age: p.age,
     poster: p.poster,
+    episodeCount: p.episodeCount,
   };
 }
 
@@ -98,13 +90,13 @@ export function rememberMeta(p: Featured) {
   persist();
 }
 
-export function cachedMeta(id: number): PostMeta | null {
+export function cachedMeta(id: string): PostMeta | null {
   const hit = metas.get(id);
   return hit && Date.now() - hit.at < META_TTL ? hit.m : null;
 }
 
-const metaPending = new Map<number, Promise<PostMeta>>();
-export function loadMeta(id: number): Promise<PostMeta> {
+const metaPending = new Map<string, Promise<PostMeta>>();
+export function loadMeta(id: string): Promise<PostMeta> {
   const hit = cachedMeta(id);
   if (hit) return Promise.resolve(hit);
   let p = metaPending.get(id);
@@ -120,30 +112,17 @@ export function loadMeta(id: number): Promise<PostMeta> {
   return p;
 }
 
-export function cachedEpisodes(id: number): number | null {
-  const hit = episodes.get(id);
-  return hit && Date.now() - hit.at < (hit.airing ? EPISODES_TTL_AIRING : EPISODES_TTL) ? hit.n : null;
+// Episode count is AniList's own `episodes` total (part of the cheap metadata lookup), not a
+// call to the streaming source: that used to fetch the full multi-provider playback aggregation
+// just to count the list, which could take a minute cold and stalled Continue Watching/History
+// cards. The count is approximate for a currently-airing show (AniList's `episodes` total isn't
+// always kept current), but it is right for any finished show and fast everywhere.
+export function cachedEpisodes(id: string): number | null {
+  return cachedMeta(id)?.episodeCount ?? null;
 }
 
-const episodesPending = new Map<number, Promise<number | null>>();
-/** Episode count from the streaming source; `fresh` skips the device cache (new-episode checks). */
-export function loadEpisodes(id: number, fresh = false): Promise<number | null> {
-  const hit = fresh ? null : cachedEpisodes(id);
-  if (hit != null) return Promise.resolve(hit);
-  let p = episodesPending.get(id);
-  if (!p) {
-    p = episodeQueue(() => watchApi.episodes(id))
-      .then((list) => {
-        if (!list.length) return null;
-        episodes.set(id, { n: list.length, at: Date.now(), airing: cachedMeta(id)?.status === "Currently Airing" });
-        persist();
-        return list.length;
-      })
-      .catch(() => null)
-      .finally(() => episodesPending.delete(id));
-    episodesPending.set(id, p);
-  }
-  return p;
+export function loadEpisodes(id: string): Promise<number | null> {
+  return loadMeta(id).then((m) => m.episodeCount);
 }
 
 // One shared observer: cards ask for their data when they come within a screen of the viewport.
@@ -170,7 +149,7 @@ function whenVisible(el: Element, cb: () => void): () => void {
 }
 
 /** Details for a card, loaded once `ref` is near the viewport (immediately without a ref). */
-export function useMeta(id: number, ref?: React.RefObject<Element>, enabled = true): PostMeta | null {
+export function useMeta(id: string, ref?: React.RefObject<Element>, enabled = true): PostMeta | null {
   const [meta, setMeta] = useState(() => cachedMeta(id));
   useEffect(() => {
     const hit = enabled ? cachedMeta(id) : null;
@@ -188,7 +167,7 @@ export function useMeta(id: number, ref?: React.RefObject<Element>, enabled = tr
 }
 
 /** Episode count for a card, loaded once `ref` is near the viewport; skipped when `wanted` is false. */
-export function useEpisodeCount(id: number, ref: React.RefObject<Element> | undefined, wanted = true): number | null {
+export function useEpisodeCount(id: string, ref: React.RefObject<Element> | undefined, wanted = true): number | null {
   const [count, setCount] = useState(() => cachedEpisodes(id));
   useEffect(() => {
     const hit = cachedEpisodes(id);
@@ -206,11 +185,11 @@ export function useEpisodeCount(id: number, ref: React.RefObject<Element> | unde
 }
 
 /** Details for a whole list at once (filters need every item's genres); `enabled` defers the work. */
-export function useMetas(ids: number[], enabled: boolean): { metas: Map<number, PostMeta>; pending: number } {
+export function useMetas(ids: string[], enabled: boolean): { metas: Map<string, PostMeta>; pending: number } {
   const key = ids.join(",");
-  const [state, setState] = useState<{ key: string; metas: Map<number, PostMeta>; failed: number }>({ key: "", metas: new Map(), failed: 0 });
+  const [state, setState] = useState<{ key: string; metas: Map<string, PostMeta>; failed: number }>({ key: "", metas: new Map(), failed: 0 });
   useEffect(() => {
-    const known = new Map<number, PostMeta>();
+    const known = new Map<string, PostMeta>();
     for (const id of ids) {
       const hit = cachedMeta(id);
       if (hit) known.set(id, hit);
@@ -230,12 +209,12 @@ export function useMetas(ids: number[], enabled: boolean): { metas: Map<number, 
     };
   }, [key, enabled]);
   const current = state.key === key;
-  const metasNow = current ? state.metas : new Map<number, PostMeta>();
+  const metasNow = current ? state.metas : new Map<string, PostMeta>();
   return { metas: metasNow, pending: Math.max(0, ids.length - metasNow.size - (current ? state.failed : 0)) };
 }
 
 /** Wide artwork for a title (AniList banner), or null; looked up only while `enabled`. */
-export function useBanner(postId: number, title: string | undefined, enabled = true): string | null {
+export function useBanner(postId: string, title: string | undefined, enabled = true): string | null {
   const [banner, setBanner] = useState(() => cachedBanner(postId) ?? null);
   useEffect(() => {
     const hit = cachedBanner(postId);

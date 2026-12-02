@@ -19,7 +19,7 @@ function savedQuality(): number {
 }
 
 interface Props {
-  postId: number;
+  postId: string;
   title: string;
   poster: string;
   episodes: Episode[];

@@ -3,17 +3,17 @@
 //   --install  copy KintounTV.exe to %LOCALAPPDATA%\Programs\KintounTV and create a Desktop shortcut.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const APP = "KintounTV";
-const LEGACY = "AniLab"; // name of builds released before the rename
-
+const LEGACY = "AniLab";
 const desktopDir = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.dirname(desktopDir);
 const webDir = path.join(desktopDir, "web");
 const exePath = path.join(desktopDir, "bin", `${APP}.exe`);
-const run = (cmd, args, cwd, env) =>
+const run = (cmd, args, cwd, env = {}) =>
   execFileSync(cmd, args, { cwd, stdio: "inherit", shell: process.platform === "win32" && cmd === "npm", env: { ...process.env, ...env } });
 
 console.log("> Building web bundle");
@@ -24,7 +24,6 @@ fs.rmSync(webDir, { recursive: true, force: true });
 fs.cpSync(path.join(rootDir, "dist"), webDir, { recursive: true });
 
 console.log("> Generating Windows resources (icon, manifest, version)");
-// The version comes from package.json, like the APK's, so a release bumps it in one place.
 const { version } = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
 const quad = `${version.split("-")[0]}.0`;
 const res = JSON.parse(fs.readFileSync(path.join(desktopDir, "winres", "winres.json"), "utf8"));
@@ -36,7 +35,21 @@ fs.writeFileSync(path.join(desktopDir, "winres", "winres.gen.json"), JSON.string
 run("go", ["run", "github.com/tc-hib/go-winres@v0.3.3", "make", "--in", "winres/winres.gen.json", "--arch", "amd64"], desktopDir);
 
 console.log(`> Compiling ${APP}.exe`);
-run("go", ["build", "-trimpath", "-ldflags", "-s -w -H windowsgui", "-o", exePath, "."], desktopDir, { CGO_ENABLED: "0", GOOS: "windows", GOARCH: "amd64" });
+// Build in an isolated directory so scratch .go files in the workspace cannot enter the app package.
+const stage = fs.mkdtempSync(path.join(os.tmpdir(), "kintountv-desktop-build-"));
+try {
+  for (const name of ["main.go", "api.go", "downloads.go", "stream.go", "updater.go", "window.go", "go.mod", "go.sum", "rsrc_windows_amd64.syso"]) {
+    fs.copyFileSync(path.join(desktopDir, name), path.join(stage, name));
+  }
+  fs.cpSync(webDir, path.join(stage, "web"), { recursive: true });
+  fs.mkdirSync(path.dirname(exePath), { recursive: true });
+  run("go", ["build", "-trimpath", "-ldflags", "-s -w -H windowsgui", "-o", exePath, "."], stage, { CGO_ENABLED: "0", GOOS: "windows", GOARCH: "amd64" });
+} finally {
+  const relative = path.relative(os.tmpdir(), stage);
+  if (relative && !relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative)) {
+    fs.rmSync(stage, { recursive: true, force: true });
+  }
+}
 console.log(`  ${exePath} (${(fs.statSync(exePath).size / 1048576).toFixed(1)} MB)`);
 
 if (process.argv.includes("--install")) {
@@ -60,7 +73,6 @@ if (process.argv.includes("--install")) {
   ].join("; ");
   run("powershell", ["-NoProfile", "-NonInteractive", "-Command", ps], desktopDir);
 
-  // The old executable goes; its WebView2 profile is moved by the new app on first start (main.go).
   const legacyDir = path.join(process.env.LOCALAPPDATA, "Programs", LEGACY);
   try {
     fs.rmSync(legacyDir, { recursive: true, force: true });

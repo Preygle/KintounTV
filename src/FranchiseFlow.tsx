@@ -24,9 +24,9 @@ const LABELS: Record<string, string> = {
 };
 
 // Graphs crawled recently: opening another title of the same franchise reuses its graph.
-const graphs: { at: number; ids: Set<number>; nodes: Promise<Map<number, FranchiseNode>> }[] = [];
+const graphs: { at: number; ids: Set<string>; nodes: Promise<Map<string, FranchiseNode>> }[] = [];
 
-function franchiseOf(post: PostDetail): Promise<Map<number, FranchiseNode>> {
+function franchiseOf(post: PostDetail): Promise<Map<string, FranchiseNode>> {
   const now = Date.now();
   const hit = graphs.find((g) => now - g.at < GRAPH_TTL_MS && g.ids.has(post.id));
   if (hit) return hit.nodes;
@@ -135,7 +135,7 @@ interface FlowStepProps {
   step: Step;
   index: number;
   solo: boolean;
-  currentId: number;
+  currentId: string;
   franchise: string; // title of the first step
 }
 
@@ -184,7 +184,7 @@ function summary(steps: Step[]): string {
 
 export default function FranchiseFlow({ post }: { post: PostDetail }) {
   const related = !!post.seasons?.length;
-  const [graph, setGraph] = useState<{ id: number; nodes: Map<number, FranchiseNode> } | null>(null);
+  const [graph, setGraph] = useState<{ id: string; nodes: Map<string, FranchiseNode> } | null>(null);
   useEffect(() => {
     if (!related) return;
     let live = true;

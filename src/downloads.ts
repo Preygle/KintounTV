@@ -82,7 +82,7 @@ export function useDownloads(): State {
 }
 
 export interface DownloadRequest {
-  postId: number;
+  postId: string;
   title: string;
   poster: string;
   lang: "sub" | "dub";
@@ -108,7 +108,7 @@ export async function downloadAction(action: "pause" | "resume" | "delete", ids:
 export const openDownloadsFolder = () => fetch("/downloads/open").catch(() => {});
 
 /** The finished download of an episode, preferring the wanted language. */
-export function downloadedEpisode(items: Download[], postId: number, episodeId: string, lang?: string): Download | undefined {
+export function downloadedEpisode(items: Download[], postId: string, episodeId: string, lang?: string): Download | undefined {
   const done = items.filter((d) => d.status === "done" && d.postId === String(postId) && d.episodeId === episodeId);
   return done.find((d) => d.lang === lang) ?? done[0];
 }
