@@ -17,9 +17,6 @@ function envInt(name, fallback) {
   return raw !== undefined && raw !== "" && Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
-// change CACHE_ENABLED=true in .env and set your upstash credentials to enable caching
-export const _CACHE_ENABLED = envBool("CACHE_ENABLED", false);
-
 const IS_LOCAL_NODE = (() => {
   try {
     return (
@@ -29,6 +26,10 @@ const IS_LOCAL_NODE = (() => {
     );
   } catch { return false; }
 })();
+
+// Local Node builds have a private disk cache, so enable it by default to avoid repeating provider
+// scraping for every title open. Serverless/edge deployments stay opt-in unless configured.
+export const _CACHE_ENABLED = envBool("CACHE_ENABLED", IS_LOCAL_NODE);
 
 const UPSTASH_REDIS_REST_URL = readEnv("UPSTASH_REDIS_REST_URL") ?? ""; //get it from upstash.com
 const UPSTASH_REDIS_REST_TOKEN = readEnv("UPSTASH_REDIS_REST_TOKEN") ?? "";

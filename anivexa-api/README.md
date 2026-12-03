@@ -277,11 +277,15 @@ Runs on Node.js. No build step needed.
 
 Copy `.env.example` to `.env` and fill in the values.
 
+Local Node and Android cache successful provider episode results on private disk. A provider lookup
+that fails to find a match is cached for one minute to avoid repeatedly scraping unavailable
+catalogs. `npm test` disables persistent caching so fixture IDs stay isolated between test runs.
+
 | Variable | Default | Notes |
 |---|---|---|
-| `CACHE_ENABLED` | `false` | Set to `true` to enable caching (memory + disk + Redis). |
-| `UPSTASH_REDIS_REST_URL` | — | From [upstash.com](https://upstash.com). Only used when `CACHE_ENABLED=true`. |
-| `UPSTASH_REDIS_REST_TOKEN` | — | From [upstash.com](https://upstash.com). Only used when `CACHE_ENABLED=true`. |
+| `CACHE_ENABLED` | `true` for local Node; `false` for serverless/edge | Controls the smart cache (memory + disk + optional Redis). Local Node and Android bundled runtimes use a private disk cache by default to reduce repeat provider requests and rate limits. Set `false` to disable it, or `true` to opt in on a serverless deployment. |
+| `UPSTASH_REDIS_REST_URL` | — | From [upstash.com](https://upstash.com). Optional shared cache, used when configured and caching is enabled. |
+| `UPSTASH_REDIS_REST_TOKEN` | — | From [upstash.com](https://upstash.com). Optional shared cache, used when configured and caching is enabled. |
 | `DEFAULT_REDIS_TTL` | `900` | Seconds. Fallback expiry for Redis writes when a per-item TTL isn't computed. Most cache entries use their own smart TTLs based on anime status (finished/airing/etc.) — this is just the safety-net default. |
 | `PORT` | `4000` | Local dev server port (`server.js` only — ignored on Vercel/serverless). Change it if `4000` is already in use, then hit `http://localhost:PORT`. |
 | `ANIVEXA_SOCKET` | *(empty)* | Optional local Unix socket path for the embedded Android server. `mobile.js` sets this automatically; leave empty for normal TCP development and deployment. |

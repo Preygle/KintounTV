@@ -12,8 +12,10 @@ const NORMAL_PROBE_INTERVAL = 15 * MIN;
 const AIRING_PROBE_INTERVAL = 5 * MIN;
 const AIRING_EARLY_WINDOW = 10 * MIN;
 const AIRING_FAST_WINDOW = 6 * HOUR;
+const ANIZIP_CACHE_TTL = 5 * MIN;
 
 const refreshing = new Set();
+const anizipCache = new Map();
 
 function runBackground(env, promise) {
   const waitUntil = env?.context?.waitUntil ?? env?.waitUntil;
@@ -54,11 +56,39 @@ function latestEpisodeFromAniZip(anizip) {
   return nums.length ? Math.max(...nums) : null;
 }
 
+function getAniZip(anilistId) {
+  const hit = anizipCache.get(anilistId);
+  if (hit && hit.expiresAt > Date.now()) return hit.promise;
+
+  const entry = { expiresAt: Date.now() + ANIZIP_CACHE_TTL, promise: null };
+  entry.promise = fetch(`${ANIZIP}?anilist_id=${anilistId}`)
+    .then((response) => {
+      if (!response.ok) throw new Error(`AniZip returned HTTP ${response.status}`);
+      return response.json();
+    })
+    .then((data) => {
+      if (!data || typeof data !== "object" || !Object.keys(data.episodes ?? {}).length) {
+        anizipCache.delete(anilistId);
+        return null;
+      }
+      return data;
+    })
+    .catch(() => {
+      anizipCache.delete(anilistId);
+      return null;
+    });
+  anizipCache.set(anilistId, entry);
+  return entry.promise;
+}
+
 function resolveShared(anilistId, freshMedia = false) {
-  if (freshMedia) forgetMedia(anilistId);
+  if (freshMedia) {
+    forgetMedia(anilistId);
+    anizipCache.delete(anilistId);
+  }
   return Promise.all([
     getMedia(anilistId).catch(() => null),
-    fetch(`${ANIZIP}?anilist_id=${anilistId}`).then((r) => r.json()).catch(() => null),
+    getAniZip(anilistId),
   ]);
 }
 

@@ -28,7 +28,11 @@ catalog and detail page usable and shows a playback message. If episode metadata
 KintounTV still shows episode numbers and reports clearly when Anivexa has no sources. Playback
 lookup requests go to Anivexa; the Windows and Node proxies avoid caching `watch/` and `stream/`
 responses because they can contain short-lived signed CDN URLs. Episode lists are cached briefly by
-the client.
+the client. Local Node and embedded Android Anivexa runtimes also persist provider episode results to
+their private disk cache by default; AniZip metadata is held in memory for five minutes and refreshed
+when an airing check forces a rebuild. This avoids scraping every provider again for a title that was
+just opened. Provider misses are cached for one minute, so opening an anime with no match on a
+particular provider does not immediately trigger the same failed scrape again.
 
 ## Playback
 

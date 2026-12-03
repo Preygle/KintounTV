@@ -73,14 +73,22 @@ final class AnivexaRuntime {
         PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
         int version = info.versionCode;
         SharedPreferences prefs = context.getSharedPreferences("anivexa-runtime", Context.MODE_PRIVATE);
-        if (prefs.getInt("apk-version", -1) == version && new File(project, "server.js").isFile()) return project;
+        if (prefs.getInt("apk-version", -1) == version && hasRequiredApiFiles(project)) return project;
 
         deleteTree(project);
         if (!project.mkdirs() && !project.isDirectory()) throw new IOException("could not create embedded API directory");
         copyAsset(context, "anivexa", project, project);
-        if (!new File(project, "server.js").isFile()) throw new IOException("embedded API assets are missing");
+        if (!hasRequiredApiFiles(project)) throw new IOException("embedded API entry files are missing or empty");
         prefs.edit().putInt("apk-version", version).apply();
         return project;
+    }
+
+    private static boolean hasRequiredApiFiles(File project) {
+        for (String required : new String[]{"package.json", "mobile.js", "server.js"}) {
+            File file = new File(project, required);
+            if (!file.isFile() || file.length() == 0) return false;
+        }
+        return true;
     }
 
     private static void copyAsset(Context context, String assetPath, File destination, File root) throws IOException {
@@ -94,10 +102,25 @@ final class AnivexaRuntime {
         File canonical = destination.getCanonicalFile();
         String prefix = root.getCanonicalPath() + File.separator;
         if (!canonical.getPath().startsWith(prefix)) throw new IOException("unsafe embedded API asset path");
+        long copied = 0;
         try (InputStream in = context.getAssets().open(assetPath); FileOutputStream out = new FileOutputStream(canonical)) {
             byte[] buffer = new byte[32 * 1024];
             int read;
-            while ((read = in.read(buffer)) != -1) out.write(buffer, 0, read);
+            while ((read = in.read(buffer)) != -1) {
+                if (read == 0) {
+                    int value = in.read();
+                    if (value < 0) break;
+                    out.write(value);
+                    copied++;
+                } else {
+                    out.write(buffer, 0, read);
+                    copied += read;
+                }
+            }
+            out.getFD().sync();
+        }
+        if (assetPath.endsWith("/package.json") || assetPath.endsWith("/mobile.js") || assetPath.endsWith("/server.js")) {
+            Log.i(TAG, "Copied embedded asset " + assetPath + " (" + copied + " bytes)");
         }
     }
 

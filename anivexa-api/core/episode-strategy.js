@@ -18,6 +18,7 @@ import { getEpisodes as animeheavenEpisodes } from "../providers/animeheaven.js"
 import { getEpisodes as mmaniEpisodes } from "../providers/mmani.js";
 const inflight  = new Map();
 const bgRunning = new Set();
+const NEGATIVE_CACHE_TTL = 60_000;
 
 function dedupe(key, fn) {
   if (inflight.has(key)) return inflight.get(key);
@@ -49,9 +50,17 @@ async function withCache(key, status, fetchFn) {
     return entry.data;
   }
 
-  const data = await fetchFn();
-  await setAsync(key, data, ttl, refreshAfter);
-  return data;
+  try {
+    const data = await fetchFn();
+    await setAsync(key, data, ttl, refreshAfter);
+    return data;
+  } catch (error) {
+    // Missing catalog matches are common when checking every provider. Briefly
+    // cache the failure so repeated episode loads do not re-scrape that provider.
+    const failure = { error: error?.message ?? String(error), stack: error?.stack ?? "" };
+    await setAsync(key, failure, NEGATIVE_CACHE_TTL, NEGATIVE_CACHE_TTL);
+    return failure;
+  }
 }
 
 function orderEpisodeFields(data) {
