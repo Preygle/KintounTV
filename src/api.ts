@@ -363,8 +363,8 @@ interface AnivexaWatchResponse {
 
 const NON_PROVIDER_KEYS = new Set(["page", "type", "mappings"]);
 
-// Rank every Anivexa provider from the live provider audit, separately for each audio track.
-// For each episode, show the three highest-ranked providers that actually list that episode.
+// Rank every Anivexa provider separately for each audio track. Keep every available source so the
+// viewer can switch providers when subtitle, dub, or playback quality differs by site.
 const PROVIDER_LABELS: Record<string, string> = {
   anihq: "AniHQ",
   reanime: "Reanime",
@@ -451,14 +451,12 @@ export const watchApi = {
     const servers: Server[] = [];
     const byProvider = new Map(providerEntries(payload));
     for (const audio of ["sub", "dub"] as const) {
-      let shown = 0;
       for (const [index, provider] of PROVIDER_RANKING[audio].entries()) {
         const data = byProvider.get(provider);
         if (!data) continue;
         const ep = data.episodes?.[audio]?.find((e) => e.number === num);
         if (ep?.id) {
           servers.push({ id: ep.id, lang: audio, name: `#${index + 1} ${PROVIDER_LABELS[provider] ?? provider} (${audio === "sub" ? "Sub" : "Dub"})` });
-          if (++shown === 3) break;
         }
       }
     }

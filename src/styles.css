@@ -1798,24 +1798,27 @@ img {
   gap: 8px;
 }
 
-.server-list {
+.source-selectors {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
   flex: 1 1 100%;
   min-width: 0;
-  overflow: visible;
-  padding: 2px 1px;
 }
 
-.server-list .chip {
-  flex: none;
-  max-width: 100%;
+.source-select-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 0;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
 }
 
 .server-select {
-  display: none;
-  flex: 1 1 100%;
+  display: block;
+  flex: 1 1 auto;
   width: 100%;
   min-width: 0;
   min-height: 42px;
@@ -2646,20 +2649,18 @@ img {
   margin-top: 20px;
 }
 
-/* Phones use a compact native picker; desktop chips wrap inside the page gutter. */
+/* Keep both audio-track source pickers inside the player gutter on small screens. */
 @media (max-width: 760px) {
   .player-bar {
     gap: 12px;
   }
 
-  .server-list {
-    display: none;
-  }
-
-  .server-select {
-    display: block;
+  .source-selectors {
+    flex-direction: column;
     order: 1;
   }
+
+  .source-select-group { width: 100%; }
 
   .toggles {
     order: 2;

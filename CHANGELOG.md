@@ -21,6 +21,12 @@ All notable changes to KintounTV. Versions follow [Semantic Versioning](https://
   FlixCloud image-wrapped segments. Signed watch responses are not cached, avoiding stale
   stream URLs during source selection and fallback.
 
+## 1.6.2 — 2026-12-03
+
+- **Separate SUB and DUB source selectors:** choose a provider for each audio track.
+- **All available streams are selectable:** the player lists every provider with the requested
+  episode, including lower-ranked options when the leading sources lack subtitles or playback.
+
 ## 1.6.1 — 2026-12-03
 
 - **Android local API fixed:** allow the app to connect to its embedded localhost service.

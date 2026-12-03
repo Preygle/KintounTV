@@ -73,6 +73,24 @@ export default function Watch() {
   const serverList = servers.data ?? [];
   const serverIndex = chosenServer ?? pickServer(serverList, prefs.lang, failed);
   const server: Server | undefined = serverList[serverIndex];
+  const sourceIndices = {
+    sub: serverList.flatMap((item, i) => item.lang === "sub" ? [i] : []),
+    dub: serverList.flatMap((item, i) => item.lang === "dub" ? [i] : []),
+  };
+  const sourceSelection = (lang: "sub" | "dub") => {
+    if (saved && displayedDownload?.lang === lang) return "downloaded";
+    if (!saved && server?.lang === lang) return String(serverIndex);
+    return String(sourceIndices[lang].find((i) => !failed.has(i)) ?? sourceIndices[lang][0] ?? "none");
+  };
+  const selectSource = (value: string) => {
+    if (value === "downloaded") {
+      setStreamInstead(false);
+      setChosenServer(null);
+      setPlayerError(null);
+      return;
+    }
+    if (value !== "none") chooseServer(Number(value));
+  };
 
   const source = useAsync(
     () => (server && !saved ? watchApi.source(postId, server.id) : Promise.resolve(null)),
@@ -224,46 +242,29 @@ export default function Watch() {
             Next <NextIcon />
           </button>
         </div>
-        <div className="server-list" role="radiogroup" aria-label="Server">
-          {episode && downloadedCopy && (
-            <button role="radio" aria-checked={!!saved} className={`chip ${saved ? "active" : ""}`} onClick={() => setStreamInstead(false)} title="Play the copy saved on this device">
-              <DownloadIcon /> Downloaded{saved ? ` · ${saved.lang.toUpperCase()} ${saved.height ? `${saved.height}p` : ""}` : ""}
-            </button>
-          )}
-          {serverList.map((s, i) => (
-            <button
-              key={`${s.id}-${i}`}
-              role="radio"
-              aria-checked={!saved && i === serverIndex}
-              className={`chip ${!saved && i === serverIndex ? "active" : ""} ${failed.has(i) ? "failed" : ""}`}
-              onClick={() => chooseServer(i)}
-            >
-              {s.name}
-            </button>
-          ))}
-        </div>
         {(serverList.length > 0 || downloadedCopy) && (
-          <select
-            className="server-select"
-            aria-label="Playback source"
-            value={saved ? "downloaded" : String(serverIndex)}
-            onChange={(event) => {
-              if (event.currentTarget.value === "downloaded") {
-                setStreamInstead(false);
-                setPlayerError(null);
-                return;
-              }
-              chooseServer(Number(event.currentTarget.value));
-            }}
-          >
-            {displayedDownload && (
-              <option value="downloaded">
-                Downloaded · {displayedDownload.lang.toUpperCase()} {displayedDownload.height ? `${displayedDownload.height}p` : ""}
-              </option>
-            )}
-            {serverIndex < 0 && !saved && <option value="-1">No available stream</option>}
-            {serverList.map((s, i) => <option key={`${s.id}-${i}`} value={String(i)}>{s.name}</option>)}
-          </select>
+          <div className="source-selectors" aria-label="Playback sources">
+            {(["sub", "dub"] as const).map((lang) => (
+              <label className="source-select-group" key={lang}>
+                <span>{lang === "sub" ? "SUB" : "DUB"}</span>
+                <select
+                  className="server-select"
+                  aria-label={`${lang.toUpperCase()} stream`}
+                  value={sourceSelection(lang)}
+                  disabled={!sourceIndices[lang].length && !(saved && displayedDownload?.lang === lang)}
+                  onChange={(event) => selectSource(event.currentTarget.value)}
+                >
+                  {saved && displayedDownload?.lang === lang && (
+                    <option value="downloaded">Downloaded · {displayedDownload.lang.toUpperCase()} {displayedDownload.height ? `${displayedDownload.height}p` : ""}</option>
+                  )}
+                  {!sourceIndices[lang].length && !(saved && displayedDownload?.lang === lang) && (
+                    <option value="none">No {lang.toUpperCase()} streams available</option>
+                  )}
+                  {sourceIndices[lang].map((i) => <option key={`${serverList[i].id}-${i}`} value={String(i)}>{serverList[i].name}</option>)}
+                </select>
+              </label>
+            ))}
+          </div>
         )}
         <div className="toggles">
           {downloads.supported && list.length > 0 && !episodes.error && (
