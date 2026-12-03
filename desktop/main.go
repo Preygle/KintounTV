@@ -144,6 +144,10 @@ func newHandler(host string, web fs.FS, downloadsDir string) http.Handler {
 			updates.serve(rw, r)
 		case r.URL.Path == "/skips/introdb":
 			serveIntroDB(rw, r)
+		case strings.HasPrefix(r.URL.Path, "/skips/aniskip/"):
+			serveAniSkip(rw, r)
+		case r.URL.Path == "/skips/theintrodb":
+			serveTheIntroDB(rw, r)
 		case strings.HasPrefix(r.URL.Path, "/downloads/"):
 			downloads.serve(rw, r)
 		default:

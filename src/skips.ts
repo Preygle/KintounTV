@@ -115,7 +115,8 @@ const KIND: Record<AniSkipResult["skipType"], SkipKind> = { op: "intro", "mixed-
 
 async function aniSkip(mal: number, episode: number, duration: number): Promise<SkipSegment[]> {
   const types = ["op", "ed", "mixed-op", "mixed-ed", "recap"].map((t) => `types[]=${t}`).join("&");
-  const res = await fetch(`https://api.aniskip.com/v2/skip-times/${mal}/${episode}?${types}&episodeLength=${Math.round(duration)}`);
+  const base = window.location.hostname === "127.0.0.1" ? "/skips/aniskip" : "https://api.aniskip.com/v2/skip-times";
+  const res = await fetch(`${base}/${mal}/${episode}?${types}&episodeLength=${Math.round(duration)}`);
   if (res.status === 404) return [];
   if (!res.ok) throw new Error(`AniSkip ${res.status}`);
   const results = ((await res.json()) as { results?: AniSkipResult[] }).results ?? [];
@@ -162,7 +163,8 @@ interface TheIntroDBRange {
 async function theIntroDB([tvdb, season, offset]: ShowRef, episode: number, duration: number): Promise<SkipSegment[]> {
   if (!tvdb) return [];
   const where = season ? `season=${season}&episode=${episode + offset}` : `season=1&episode=${episode + offset}&mapping=absolute`;
-  const res = await fetch(`https://api.theintrodb.org/v4/media?tvdb_id=${tvdb}&${where}&duration_ms=${Math.round(duration * 1000)}`);
+  const base = window.location.hostname === "127.0.0.1" ? "/skips/theintrodb" : "https://api.theintrodb.org/v4/media";
+  const res = await fetch(`${base}?tvdb_id=${tvdb}&${where}&duration_ms=${Math.round(duration * 1000)}`);
   if (!res.ok) return [];
   const body = (await res.json()) as Partial<Record<"intro" | "recap" | "credits" | "preview", TheIntroDBRange[]>>;
   const first = (list: TheIntroDBRange[] | undefined, kind: SkipKind) =>

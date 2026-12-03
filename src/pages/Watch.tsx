@@ -7,7 +7,7 @@ import DownloadDialog from "../DownloadDialog";
 import { downloadedEpisode, mediaUrl, useDownloads } from "../downloads";
 import { BackIcon, DownloadIcon, NextIcon, PrevIcon } from "../icons";
 import Player from "../Player";
-import { getProgress, saveProgress, setPlayerPrefs, setSeriesInfo, usePlayerPrefs, useProgress, type EpisodeRef } from "../progress";
+import { getProgress, lastSourceProvider, rememberSourceProvider, saveProgress, setPlayerPrefs, setSeriesInfo, usePlayerPrefs, useProgress, type EpisodeRef } from "../progress";
 
 const RANGE_SIZE = 100;
 
@@ -71,7 +71,11 @@ export default function Watch() {
   const displayedDownload = saved ?? downloadedCopy;
 
   const serverList = servers.data ?? [];
-  const serverIndex = chosenServer ?? pickServer(serverList, prefs.lang, failed);
+  const rememberedProvider = lastSourceProvider(postId, prefs.lang as "sub" | "dub");
+  const rememberedIndex = rememberedProvider
+    ? serverList.findIndex((item, i) => item.lang === prefs.lang && item.id.split("/")[1] === rememberedProvider && !failed.has(i))
+    : -1;
+  const serverIndex = chosenServer ?? (rememberedIndex >= 0 ? rememberedIndex : pickServer(serverList, prefs.lang, failed));
   const server: Server | undefined = serverList[serverIndex];
   const sourceIndices = {
     sub: serverList.flatMap((item, i) => item.lang === "sub" ? [i] : []),
@@ -116,6 +120,7 @@ export default function Watch() {
       return copy;
     });
     setPlayerPrefs({ lang: selected.lang });
+    if (selected.lang === "sub" || selected.lang === "dub") rememberSourceProvider(postId, selected.lang, selected.id);
   };
 
   // Resume where this episode was left. Read when the player is (re)created (episode, server or

@@ -334,6 +334,50 @@ func serveIntroDB(rw http.ResponseWriter, r *http.Request) {
 	rw.Write(data)
 }
 
+// Skip time providers are proxied through the desktop origin so WebView2 CORS rules do not
+// silently turn every lookup into an empty result.
+func serveAniSkip(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/skips/aniskip/"), "/")
+	if len(parts) != 2 || !idPattern.MatchString(parts[0]) || !idPattern.MatchString(parts[1]) {
+		http.Error(rw, "bad skip lookup", http.StatusBadRequest)
+		return
+	}
+	target := "https://api.aniskip.com/v2/skip-times/" + parts[0] + "/" + parts[1]
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+	serveSkipJSON(rw, r, target)
+}
+
+func serveTheIntroDB(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(rw, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	q := url.Values{}
+	for _, k := range []string{"tvdb_id", "season", "episode", "mapping", "duration_ms"} {
+		for _, value := range r.URL.Query()[k] {
+			q.Add(k, value)
+		}
+	}
+	serveSkipJSON(rw, r, "https://api.theintrodb.org/v4/media?"+q.Encode())
+}
+
+func serveSkipJSON(rw http.ResponseWriter, r *http.Request, target string) {
+	data, err := fetchBytes(r.Context(), target, map[string]string{"Accept": "application/json"})
+	if err != nil {
+		writeJSONError(rw, &httpError{http.StatusBadGateway, "skip timing service unavailable"})
+		return
+	}
+	rw.Header().Set("Content-Type", "application/json")
+	rw.Header().Set("Cache-Control", "private, max-age=3600")
+	_, _ = rw.Write(data)
+}
+
 func serveHLS(rw http.ResponseWriter, r *http.Request) {
 	target, err := url.Parse(r.URL.Query().Get("u"))
 	if err != nil || (target.Scheme != "https" && target.Scheme != "http") || target.Host == "" {

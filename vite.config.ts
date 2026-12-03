@@ -39,6 +39,16 @@ export default defineConfig({
         headers: PLAYBACK_HEADERS,
         rewrite: (path) => rewriteApiPath(path, "/playback-api", playback),
       },
+      "/skips/aniskip": {
+        target: "https://api.aniskip.com",
+        changeOrigin: true,
+        rewrite: (path) => path.replace("/skips/aniskip", "/v2/skip-times"),
+      },
+      "/skips/theintrodb": {
+        target: "https://api.theintrodb.org",
+        changeOrigin: true,
+        rewrite: (path) => path.replace("/skips/theintrodb", "/v4/media"),
+      },
     },
   },
 });

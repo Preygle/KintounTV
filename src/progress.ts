@@ -4,6 +4,7 @@ import { useSyncExternalStore } from "react";
 const PROGRESS_KEY = "anilab.progress";
 const THUMBS_KEY = "anilab.thumbs";
 const PREFS_KEY = "anilab.playerPrefs";
+const SOURCES_KEY = "anilab.lastSourceBySeries";
 const MAX_ENTRIES = 1000;
 const MAX_THUMBS = 60; // ~10 KB each
 
@@ -53,6 +54,20 @@ export interface PlayerPrefs {
   volume: number;
   muted: boolean;
   autoSkip: boolean; // skip intro/recap/credits automatically (else show a Skip button)
+}
+
+type LastSources = Record<string, Partial<Record<"sub" | "dub", string>>>;
+let lastSources: LastSources = load(SOURCES_KEY, {});
+
+export function lastSourceProvider(postId: string, lang: "sub" | "dub"): string | null {
+  return lastSources[postId]?.[lang] ?? null;
+}
+
+export function rememberSourceProvider(postId: string, lang: "sub" | "dub", sourceId: string) {
+  const provider = sourceId.split("/")[1];
+  if (!provider) return;
+  lastSources = { ...lastSources, [postId]: { ...lastSources[postId], [lang]: provider } };
+  save(SOURCES_KEY, lastSources);
 }
 
 function load<T extends object>(key: string, fallback: T): T {
