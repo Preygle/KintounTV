@@ -15,6 +15,7 @@ if (!process.argv[2] || !socketPath.startsWith(appFilesDir + sep)) {
 process.chdir(projectDir);
 process.env.ANIVEXA_SOCKET = socketPath;
 process.env.CACHE_ENABLED = "true";
+process.env.KINTOUN_ANDROID = "1";
 process.env.PORT = "4000";
 process.env.BASE_PATH = "";
 

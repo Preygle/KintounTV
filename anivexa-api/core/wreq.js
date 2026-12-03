@@ -32,6 +32,10 @@ export async function wreqFetch(url, options = {}) {
     warm = [],
     ...request
   } = options;
+  // The wreq-js Android ARM64 addon aborts the Node Mobile process while loading or fetching.
+  // Use Node's native fetch in the APK so provider requests can fail normally instead of closing
+  // the entire app. Desktop/server builds keep the browser-fingerprint transport.
+  if (process.env.KINTOUN_ANDROID === "1") return fetch(url, request);
   const client = await getSession(session, browser, os);
   for (const item of warm) {
     await client.fetch(item.url, {

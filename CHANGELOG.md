@@ -27,6 +27,11 @@ All notable changes to KintounTV. Versions follow [Semantic Versioning](https://
 - **All available streams are selectable:** the player lists every provider with the requested
   episode, including lower-ranked options when the leading sources lack subtitles or playback.
 
+## 1.6.3 — 2026-12-03
+
+- **Android title crash fixed:** route provider requests through Node's built-in fetch instead of
+  the crashing native `wreq-js` addon. Desktop and hosted API builds keep their existing transport.
+
 ## 1.6.1 — 2026-12-03
 
 - **Android local API fixed:** allow the app to connect to its embedded localhost service.
