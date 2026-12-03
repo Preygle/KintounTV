@@ -66,7 +66,9 @@ export default function Watch() {
   }, [episode?.id]);
 
   // A downloaded copy plays instead of a stream (and without a connection) unless a server is picked.
-  const saved = episode && !streamInstead ? downloadedEpisode(downloads.items, postId, episode.id, prefs.lang) : undefined;
+  const downloadedCopy = episode ? downloadedEpisode(downloads.items, postId, episode.id, prefs.lang) : undefined;
+  const saved = episode && !streamInstead ? downloadedCopy : undefined;
+  const displayedDownload = saved ?? downloadedCopy;
 
   const serverList = servers.data ?? [];
   const serverIndex = chosenServer ?? pickServer(serverList, prefs.lang, failed);
@@ -76,6 +78,27 @@ export default function Watch() {
     () => (server && !saved ? watchApi.source(postId, server.id) : Promise.resolve(null)),
     [postId, server?.id, serverIndex, attempt, !!saved],
   );
+
+  const chooseServer = (i: number) => {
+    const selected = serverList[i];
+    if (!selected) return;
+    if (saved) {
+      snapshot();
+      setStreamInstead(true);
+    }
+    const retrying = i === serverIndex && !saved;
+    if (retrying && !playerError && !failed.has(i)) return;
+    snapshot();
+    setChosenServer(i);
+    if (retrying) setAttempt((a) => a + 1);
+    setPlayerError(null);
+    setFailed((f) => {
+      const copy = new Set(f);
+      copy.delete(i);
+      return copy;
+    });
+    setPlayerPrefs({ lang: selected.lang });
+  };
 
   // Resume where this episode was left. Read when the player is (re)created (episode, server or
   // retry), not on every saved tick, so saving progress never reloads the stream.
@@ -202,7 +225,7 @@ export default function Watch() {
           </button>
         </div>
         <div className="server-list" role="radiogroup" aria-label="Server">
-          {episode && (saved || (streamInstead && downloadedEpisode(downloads.items, postId, episode.id))) && (
+          {episode && downloadedCopy && (
             <button role="radio" aria-checked={!!saved} className={`chip ${saved ? "active" : ""}`} onClick={() => setStreamInstead(false)} title="Play the copy saved on this device">
               <DownloadIcon /> Downloaded{saved ? ` · ${saved.lang.toUpperCase()} ${saved.height ? `${saved.height}p` : ""}` : ""}
             </button>
@@ -213,29 +236,35 @@ export default function Watch() {
               role="radio"
               aria-checked={!saved && i === serverIndex}
               className={`chip ${!saved && i === serverIndex ? "active" : ""} ${failed.has(i) ? "failed" : ""}`}
-              onClick={() => {
-                if (saved) {
-                  snapshot();
-                  setStreamInstead(true);
-                }
-                const retrying = i === serverIndex && !saved;
-                if (retrying && !playerError && !failed.has(i)) return;
-                snapshot();
-                setChosenServer(i);
-                if (retrying) setAttempt((a) => a + 1);
-                setPlayerError(null);
-                setFailed((f) => {
-                  const copy = new Set(f);
-                  copy.delete(i);
-                  return copy;
-                });
-                setPlayerPrefs({ lang: s.lang });
-              }}
+              onClick={() => chooseServer(i)}
             >
               {s.name}
             </button>
           ))}
         </div>
+        {(serverList.length > 0 || downloadedCopy) && (
+          <select
+            className="server-select"
+            aria-label="Playback source"
+            value={saved ? "downloaded" : String(serverIndex)}
+            onChange={(event) => {
+              if (event.currentTarget.value === "downloaded") {
+                setStreamInstead(false);
+                setPlayerError(null);
+                return;
+              }
+              chooseServer(Number(event.currentTarget.value));
+            }}
+          >
+            {displayedDownload && (
+              <option value="downloaded">
+                Downloaded · {displayedDownload.lang.toUpperCase()} {displayedDownload.height ? `${displayedDownload.height}p` : ""}
+              </option>
+            )}
+            {serverIndex < 0 && !saved && <option value="-1">No available stream</option>}
+            {serverList.map((s, i) => <option key={`${s.id}-${i}`} value={String(i)}>{s.name}</option>)}
+          </select>
+        )}
         <div className="toggles">
           {downloads.supported && list.length > 0 && !episodes.error && (
             <button className="chip" onClick={() => setDownloadOpen(true)}>
