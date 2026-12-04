@@ -188,6 +188,9 @@ export default function Player({ src, overlay, skip, startAt = 0, title, subtitl
           // Start with the provider's lowest rendition so the first segment can arrive quickly;
           // Auto ABR raises quality once it has measured the connection.
           startLevel: 0,
+          // Some providers return a multi-audio master playlist even for their /sub or /dub
+          // endpoint. The endpoint label alone does not make HLS.js pick the matching rendition.
+          audioPreference: lang === "sub" ? { lang: "ja" } : lang === "dub" ? { lang: "en" } : undefined,
           enableWorker: true,
           startFragPrefetch: true,
           // A dead provider should fail over after one manifest attempt. Fragment retries stay
@@ -223,6 +226,14 @@ export default function Player({ src, overlay, skip, startAt = 0, title, subtitl
         hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, () => {
           if (hls) setSubTracks(hls.subtitleTracks.map((t, id) => ({ id, name: t.name || t.lang || `Track ${id + 1}` })));
         });
+        hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => {
+          if (!hls || (lang !== "sub" && lang !== "dub")) return;
+          const wanted = lang === "sub"
+            ? /(?:^|[-_ ])(?:ja|jpn)(?:$|[-_ ])|japanese|original/i
+            : /(?:^|[-_ ])(?:en|eng)(?:$|[-_ ])|english/i;
+          const track = hls.audioTracks.findIndex((item) => wanted.test(`${item.lang ?? ""} ${item.name ?? ""}`));
+          if (track >= 0 && hls.audioTrack !== track) hls.audioTrack = track;
+        });
         hls.on(Hls.Events.ERROR, (_e, data) => {
           if (!data.fatal || !hls) return;
           if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries++ < 2) {
@@ -250,7 +261,7 @@ export default function Player({ src, overlay, skip, startAt = 0, title, subtitl
       video.removeAttribute("src");
       video.load();
     };
-  }, [src, startAt]);
+  }, [src, startAt, lang]);
 
   // ---- media state ---------------------------------------------------------------------------
   useEffect(() => {

@@ -5,6 +5,8 @@ All notable changes to KintounTV. Versions follow [Semantic Versioning](https://
 
 ## Unreleased
 
+- **SUB/DUB audio selection fixed:** prefer Japanese audio for SUB streams and English audio for
+  DUB streams in multi-audio HLS playlists, and reload the player when the selected mode changes.
 - **Catalog browsing restored:** home, search, details and the original image-led genre guide use
   the legacy AniLab API again. Anivexa is reserved for episode and stream lookup. AniList-only
   titles remain searchable when the legacy search has no match.
