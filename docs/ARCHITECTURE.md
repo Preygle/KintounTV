@@ -103,8 +103,11 @@ npm run dev
 The Android catalog API base remains in `android/src/app/kintountv/player/LocalServer.java`.
 Playback is self-hosted in the APK. The build downloads pinned Node Mobile, JNA and C++ runtime
 artifacts, verifies each archive hash, and bundles them with the Anivexa source and production npm
-dependencies. Windows/web builds still need the local or externally hosted Anivexa API available
-while the app runs; see [`anivexa-api/README.md`](../anivexa-api/README.md).
+dependencies. The Windows desktop build copies Anivexa and its production dependencies alongside
+the executable, then starts it on loopback when the app opens. It uses Node.js 22 or newer from
+`PATH` or a standard Windows install location. Set `ANIVEXA_API_BASE` to use a separately hosted
+service instead. Web builds still need a local or hosted Anivexa API running; see
+[`anivexa-api/README.md`](../anivexa-api/README.md).
 
 ### Checking provider playback
 

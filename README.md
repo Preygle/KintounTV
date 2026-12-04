@@ -129,11 +129,15 @@ Node.js 24 mobile runtime; it starts the backend inside the app and connects ove
 socket. Android does not need a separate playback server. It still needs internet access to reach
 the catalog, AniList and the streaming providers.
 
-Windows and web development builds run the Anivexa server separately. Start it with `cd
-anivexa-api`, `npm install`, then `npm start`. Run KintounTV from a second terminal at the repository
-root. Those builds default to `http://localhost:4000/`; set `ANIVEXA_API_BASE` before starting
-KintounTV if your API runs elsewhere. To point catalog traffic at another compatible AniLab API,
-set `ANILAB_API_BASE` (default `https://anilab2.amdapi.click/api/`).
+Windows development builds start the packaged Anivexa backend automatically when KintounTV opens.
+The desktop build installs its API files and production dependencies alongside the executable and
+uses Node.js 22 or newer from `PATH` (or the standard Windows install locations). If Anivexa is
+already healthy on `localhost:4000`, the app reuses it. For web development, start the API with
+`cd anivexa-api`, `npm install`, then `npm start`. Both default to `http://localhost:4000/`; set
+`ANIVEXA_API_BASE` before starting KintounTV if your API runs elsewhere. To point catalog traffic at
+another compatible AniLab API, set `ANILAB_API_BASE` (default `https://anilab2.amdapi.click/api/`).
+Desktop backend startup failures are written to `%LOCALAPPDATA%\KintounTV\Logs\anivexa.log` and
+reported by playback requests.
 
 Legacy catalog IDs are matched to AniList IDs only when playback is requested, then cached on the
 device. A missing or ambiguous match does not prevent the catalog title from opening. If episode

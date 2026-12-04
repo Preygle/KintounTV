@@ -73,6 +73,8 @@ func main() {
 		}
 	}
 	host := listener.Addr().String()
+	stopPlaybackAPI := startLocalPlaybackAPI()
+	defer stopPlaybackAPI()
 
 	web, _ := fs.Sub(embedded, "web")
 	go func() {

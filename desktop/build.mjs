@@ -13,6 +13,7 @@ const desktopDir = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.dirname(desktopDir);
 const webDir = path.join(desktopDir, "web");
 const exePath = path.join(desktopDir, "bin", `${APP}.exe`);
+const runtimePath = path.join(desktopDir, "bin", "anivexa-api");
 const run = (cmd, args, cwd, env = {}) =>
   execFileSync(cmd, args, { cwd, stdio: "inherit", shell: process.platform === "win32" && cmd === "npm", env: { ...process.env, ...env } });
 
@@ -22,6 +23,30 @@ run("npm", ["run", "build"], rootDir);
 console.log("> Embedding dist/ into desktop/web");
 fs.rmSync(webDir, { recursive: true, force: true });
 fs.cpSync(path.join(rootDir, "dist"), webDir, { recursive: true });
+
+console.log("> Preparing the self-starting Anivexa playback backend");
+const apiStage = fs.mkdtempSync(path.join(os.tmpdir(), "kintountv-anivexa-build-"));
+try {
+  const source = path.join(rootDir, "anivexa-api");
+  const stagedApi = path.join(apiStage, "anivexa-api");
+  fs.cpSync(source, stagedApi, {
+    recursive: true,
+    filter(from) {
+      const relative = path.relative(source, from);
+      const parts = relative.split(path.sep);
+      return !parts.some((part) => ["node_modules", ".git", ".cache", "test", "scripts"].includes(part))
+        && ![".env", ".env.example", ".gitignore"].includes(path.basename(from));
+    },
+  });
+  run("npm", ["ci", "--omit=dev"], stagedApi);
+  fs.rmSync(runtimePath, { recursive: true, force: true });
+  fs.cpSync(stagedApi, runtimePath, { recursive: true });
+} finally {
+  const relative = path.relative(os.tmpdir(), apiStage);
+  if (relative && !relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative)) {
+    fs.rmSync(apiStage, { recursive: true, force: true });
+  }
+}
 
 console.log("> Generating Windows resources (icon, manifest, version)");
 const { version } = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
@@ -38,7 +63,7 @@ console.log(`> Compiling ${APP}.exe`);
 // Build in an isolated directory so scratch .go files in the workspace cannot enter the app package.
 const stage = fs.mkdtempSync(path.join(os.tmpdir(), "kintountv-desktop-build-"));
 try {
-  for (const name of ["main.go", "api.go", "downloads.go", "stream.go", "updater.go", "window.go", "go.mod", "go.sum", "rsrc_windows_amd64.syso"]) {
+  for (const name of ["main.go", "api.go", "downloads.go", "stream.go", "playback_runtime.go", "updater.go", "window.go", "go.mod", "go.sum", "rsrc_windows_amd64.syso"]) {
     fs.copyFileSync(path.join(desktopDir, name), path.join(stage, name));
   }
   fs.cpSync(webDir, path.join(stage, "web"), { recursive: true });
@@ -58,6 +83,7 @@ if (process.argv.includes("--install")) {
   console.log(`> Installing to ${installDir}`);
   fs.mkdirSync(installDir, { recursive: true });
   fs.copyFileSync(exePath, installedExe);
+  fs.cpSync(runtimePath, path.join(installDir, "anivexa-api"), { recursive: true, force: true });
 
   console.log("> Creating Desktop shortcut (and removing the pre-rename one)");
   const ps = [

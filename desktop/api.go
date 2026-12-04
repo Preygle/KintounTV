@@ -42,6 +42,9 @@ func init() {
 }
 
 var upstreamClient = &http.Client{Timeout: 25 * time.Second}
+// Anivexa may need to probe fourteen providers on a cold title lookup. Keep catalog calls snappy,
+// but allow the initial all-provider playback lookup to finish instead of returning a false 502.
+var playbackUpstreamClient = &http.Client{Timeout: 90 * time.Second}
 
 // proxyAPI serves non-streaming catalog operations from the original catalog backend.
 func proxyAPI(rw http.ResponseWriter, r *http.Request, cache *apiCache) {
@@ -88,6 +91,10 @@ func proxyPlaybackAPI(rw http.ResponseWriter, r *http.Request, cache *apiCache) 
 		http.Error(rw, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
 		return
 	}
+	if localPlaybackStartupError != "" {
+		writeJSONError(rw, &httpError{http.StatusBadGateway, "playback backend unavailable: " + localPlaybackStartupError})
+		return
+	}
 	upstreamPath := strings.TrimPrefix(r.URL.Path, "/playback-api/")
 	allowed := false
 	for _, root := range []string{"episodes", "watch", "stream"} {
@@ -129,9 +136,14 @@ func forwardAPI(rw http.ResponseWriter, r *http.Request, target, method string, 
 	for key, value := range headers {
 		req.Header.Set(key, value)
 	}
-	res, err := upstreamClient.Do(req)
+	client := upstreamClient
+	if strings.HasPrefix(r.URL.Path, "/playback-api/") {
+		client = playbackUpstreamClient
+	}
+	res, err := client.Do(req)
 	if err != nil {
-		http.Error(rw, `{"error":"upstream unreachable"}`, http.StatusBadGateway)
+		body, _ := json.Marshal(map[string]string{"error": "upstream unreachable: " + err.Error()})
+		writeAPI(rw, http.StatusBadGateway, "application/json", body)
 		return
 	}
 	defer res.Body.Close()
