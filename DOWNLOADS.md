@@ -1,7 +1,7 @@
 # Download stats
 
 Download counts for every [KintounTV release](https://github.com/Preygle/KintounTV/releases), recorded every 6 hours
-by the [Download stats workflow](https://github.com/Preygle/KintounTV/actions/workflows/download-stats.yml). As of 2026-12-08.
+by the [Download stats workflow](https://github.com/Preygle/KintounTV/actions/workflows/download-stats.yml). As of 2026-12-09.
 
 ## Totals
 
@@ -41,6 +41,7 @@ by the [Download stats workflow](https://github.com/Preygle/KintounTV/actions/wo
 
 | Date | Windows | Android | Total |
 | --- | ---: | ---: | ---: |
+| 2026-12-09 | 31 | 72 | 103 |
 | 2026-12-08 | 31 | 72 | 103 |
 | 2026-12-07 | 31 | 71 | 102 |
 | 2026-12-06 | 31 | 71 | 102 |
@@ -70,6 +71,5 @@ by the [Download stats workflow](https://github.com/Preygle/KintounTV/actions/wo
 | 2026-11-12 | 7 | 29 | 36 |
 | 2026-11-11 | 7 | 29 | 36 |
 | 2026-11-10 | 7 | 29 | 36 |
-| 2026-11-09 | 7 | 29 | 36 |
 
 Full daily history: [history.csv](history.csv).
