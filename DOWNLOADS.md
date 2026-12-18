@@ -7,15 +7,15 @@ by the [Download stats workflow](https://github.com/Preygle/KintounTV/actions/wo
 
 | Platform | Downloads |
 | --- | ---: |
-| Windows | 31 |
+| Windows | 34 |
 | Android | 75 |
-| **All** | **106** |
+| **All** | **109** |
 
 ## By release
 
 | Release | Published | Windows | Android | Total |
 | --- | --- | ---: | ---: | ---: |
-| [v1.6.3](https://github.com/Preygle/KintounTV/releases/tag/v1.6.3) | 2026-12-03 | 1 | 11 | 12 |
+| [v1.6.3](https://github.com/Preygle/KintounTV/releases/tag/v1.6.3) | 2026-12-03 | 4 | 11 | 15 |
 | [v1.6.2](https://github.com/Preygle/KintounTV/releases/tag/v1.6.2) | 2026-12-03 | 1 | 2 | 3 |
 | [v1.6.0](https://github.com/Preygle/KintounTV/releases/tag/v1.6.0) | 2026-12-02 | 1 | 4 | 5 |
 | [v1.5.4](https://github.com/Preygle/KintounTV/releases/tag/v1.5.4) | 2026-10-27 | 3 | 9 | 12 |
@@ -41,7 +41,7 @@ by the [Download stats workflow](https://github.com/Preygle/KintounTV/actions/wo
 
 | Date | Windows | Android | Total |
 | --- | ---: | ---: | ---: |
-| 2026-12-18 | 31 | 75 | 106 |
+| 2026-12-18 | 34 | 75 | 109 |
 | 2026-12-17 | 31 | 75 | 106 |
 | 2026-12-16 | 31 | 75 | 106 |
 | 2026-12-15 | 31 | 75 | 106 |
